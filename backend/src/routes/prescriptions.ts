@@ -439,12 +439,14 @@ router.post('/:id/verify', authenticateToken, documentAiLimiter, async (req: Aut
         where: { id },
         data: {
           status: 'ANALYZED',
-          ocrResult: {
-            update: {
-              verifiedData: JSON.stringify(verifiedData),
-              verifiedAt: new Date(),
+          ...(pres.ocrResult ? {
+            ocrResult: {
+              update: {
+                verifiedData: JSON.stringify(verifiedData ?? {}),
+                verifiedAt: new Date(),
+              },
             },
-          },
+          } : {}),
         },
         include: {
           ocrResult: true,
@@ -462,7 +464,7 @@ router.post('/:id/verify', authenticateToken, documentAiLimiter, async (req: Aut
       });
 
       return updatedPres;
-    });
+    }, { maxWait: 10000, timeout: 15000 });
 
     return res.json({
       ...updated,
@@ -473,8 +475,18 @@ router.post('/:id/verify', authenticateToken, documentAiLimiter, async (req: Aut
     if (err?.isNotFound) {
       return res.status(404).json({ message: 'Prescription record not found.' });
     }
-    console.error('Verification failed:', err instanceof Error ? err.message : 'Unknown error');
-    return res.status(500).json({ message: 'Error processing Gemini structured parameters.' });
+    if (err?.code === 'P2028') {
+      console.error('Verification transaction timed out:', err.message);
+      return res.status(503).json({
+        message: 'Analysis save timed out due to database latency. Your extracted medicines are preserved; please retry.',
+        code: 'DB_TIMEOUT',
+      });
+    }
+    console.error('Verification failed:', err?.code || '', err instanceof Error ? err.message : 'Unknown error');
+    return res.status(500).json({
+      message: 'Error processing Gemini structured parameters.',
+      code: err?.code || 'VERIFY_FAILED',
+    });
   }
 });
 
