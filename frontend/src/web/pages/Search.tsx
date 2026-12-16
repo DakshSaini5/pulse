@@ -752,25 +752,12 @@ export const Search: React.FC = () => {
                         <div className="flex flex-col sm:flex-row justify-between items-start gap-3 sm:gap-4">
                           <div className="flex-1 min-w-0">
                             <h3 className="font-bold text-slate-900 dark:text-white text-base leading-snug">{getHospitalDisplayName(hosp.name, hosp.address)}</h3>
-                            <p className="text-sm text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-1 leading-normal">
-                              <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
-                              {!isGenericAddress(hosp.address) ? (
+                            {!isGenericAddress(hosp.address) && (
+                              <p className="text-sm text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-1 leading-normal">
+                                <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
                                 <span>{getHospitalLocality(hosp.address) || hosp.address}</span>
-                              ) : (
-                                <a
-                                  href={buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'address and location')}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'address and location'));
-                                  }}
-                                  className="text-[#1A3BAA] dark:text-blue-400 hover:underline font-medium"
-                                >
-                                  Search address on Google
-                                </a>
-                              )}
-                            </p>
+                              </p>
+                            )}
                             {hosp.phone ? (
                               <div className="mt-2 space-y-0.5">
                                 <p className="text-sm text-slate-600 dark:text-slate-400 flex items-center gap-1.5 leading-normal">
