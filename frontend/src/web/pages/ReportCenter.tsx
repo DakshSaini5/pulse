@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import imageCompression from 'browser-image-compression';
 import { reportAPI, hospitalAPI, Hospital, MedicalReport } from '@core/services/api';
-import { getInitialLocation } from '@core/utils/geolocation';
+import { useUserLocation } from '@core/context/LocationContext';
 import { 
   FileText, UploadCloud, CheckCircle, AlertTriangle, 
   HelpCircle, Sparkles, Plus, Trash2, Edit, Save, 
@@ -117,8 +117,9 @@ export const ReportCenter: React.FC = () => {
   const [matchedHospitals, setMatchedHospitals] = useState<Hospital[]>([]);
   const [showAiModal, setShowAiModal] = useState(false);
   const [hasAcknowledgedAi, setHasAcknowledgedAi] = useState(false);
-  const [lat, setLat] = useState<number | undefined>(undefined);
-  const [lng, setLng] = useState<number | undefined>(undefined);
+  const { latitude: ctxLat, longitude: ctxLng, locationStatus } = useUserLocation();
+  const lat = locationStatus === 'granted' ? ctxLat : undefined;
+  const lng = locationStatus === 'granted' ? ctxLng : undefined;
 
   const fetchReports = async (userLat = lat, userLng = lng) => {
     if (!user) {
@@ -152,33 +153,9 @@ export const ReportCenter: React.FC = () => {
   };
 
   useEffect(() => {
-    const loadLocation = () => {
-      getInitialLocation()
-        .then((res) => {
-          setLat(res.latitude);
-          setLng(res.longitude);
-          fetchReports(res.latitude, res.longitude);
-        })
-        .catch(err => {
-          console.warn('Geolocation failed:', err);
-          fetchReports();
-        });
-    };
-
-    loadLocation();
-
-    if (navigator.permissions && navigator.permissions.query) {
-      navigator.permissions.query({ name: 'geolocation' })
-        .then((status) => {
-          status.onchange = () => {
-            if (status.state === 'granted') {
-              loadLocation();
-            }
-          };
-        })
-        .catch(err => console.log('Permissions API query not supported:', err));
-    }
-  }, []);
+    if (locationStatus === 'checking') return;
+    fetchReports(lat, lng);
+  }, [lat, lng, locationStatus]);
 
   const selectReport = (rep: MedicalReport, userLat = lat, userLng = lng) => {
     setActiveReport(rep);
@@ -248,10 +225,13 @@ export const ReportCenter: React.FC = () => {
             const options = {
               maxSizeMB: 1,
               maxWidthOrHeight: 1200,
-              useWebWorker: true,
+              useWebWorker: false,
             };
             const compressedBlob = await imageCompression(file, options);
-            file = new File([compressedBlob], file.name, { type: compressedBlob.type, lastModified: Date.now() });
+            file = new File([compressedBlob], file.name, {
+              type: compressedBlob.type || file.type || 'image/jpeg',
+              lastModified: Date.now(),
+            });
           } catch (compressErr) {
             console.error('Image compression failed, using original file', compressErr);
           }
@@ -267,9 +247,9 @@ export const ReportCenter: React.FC = () => {
         selectReport(lastRes);
       }
       setSelectedFiles([]);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      toast.error('OCR extraction failed. Please try a clearer image or a higher-quality PDF.'); // BUG-07 FIX
+      toast.error(err?.response?.data?.message || 'OCR extraction failed. Please try a clearer image or a higher-quality PDF.'); // BUG-07 FIX
     } finally {
       setUploading(false);
     }

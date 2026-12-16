@@ -1,5 +1,6 @@
 import axios, { AxiosError } from 'axios';
 import { Capacitor } from '@capacitor/core';
+import { diagCount, diagLog } from '@core/utils/diag';
 import { Preferences } from '@capacitor/preferences';
 import { SecureStorage, KeychainAccess } from '@aparajita/capacitor-secure-storage';
 import toast from 'react-hot-toast';
@@ -24,6 +25,9 @@ const SENSITIVE_LEGACY_KEYS = [
 
 let inMemoryAccessToken: string | null = null;
 let inMemoryUser: any | null = null;
+let authGeneration = 0;
+let bootstrapPromise: Promise<any | null> | null = null;
+let singleFlightRefreshPromise: Promise<{ token: string; user?: any } | null> | null = null;
 
 export function getAccessToken(): string | null {
   return inMemoryAccessToken;
@@ -49,9 +53,13 @@ async function ensureNativeSecureStorageConfigured(): Promise<void> {
   if (!Capacitor.isNativePlatform() || nativeSecureStorageConfigured) return;
   try {
     await SecureStorage.setKeyPrefix('pulse_sec_');
-    await SecureStorage.setSynchronize(false);
-    await SecureStorage.setDefaultKeychainAccess(KeychainAccess.afterFirstUnlockThisDeviceOnly);
     nativeSecureStorageConfigured = true;
+    try {
+      await SecureStorage.setSynchronize(false);
+      await SecureStorage.setDefaultKeychainAccess(KeychainAccess.afterFirstUnlockThisDeviceOnly);
+    } catch {
+      // Keychain-specific options may be unimplemented on Android; prefix is already configured
+    }
   } catch {
     // Best-effort native configuration; do not crash if platform plugin is mocked or partially initialized
   }
@@ -109,6 +117,7 @@ async function setNativeRefreshToken(token: string | null): Promise<void> {
 }
 
 export async function clearAllSensitiveStorage(): Promise<void> {
+  authGeneration += 1;
   inMemoryAccessToken = null;
   inMemoryUser = null;
   clearSensitiveLocalStorage();
@@ -122,6 +131,71 @@ export async function clearAllSensitiveStorage(): Promise<void> {
   }
 }
 
+function handleSessionExpiredRedirect(): void {
+  if (typeof window === 'undefined') return;
+  if (Capacitor.isNativePlatform()) {
+    window.dispatchEvent(new CustomEvent('pulse:session-expired'));
+    return;
+  }
+  if (!window.location.pathname.match(/\/login|\/register/)) {
+    window.location.href = '/login?expired=true';
+  }
+}
+
+async function refreshSessionSingleFlight(prefetchedNativeRefresh?: string | null): Promise<{ token: string; user?: any } | null> {
+  if (singleFlightRefreshPromise) {
+    return singleFlightRefreshPromise;
+  }
+
+  const gen = authGeneration;
+  singleFlightRefreshPromise = (async () => {
+    const isNative = Capacitor.isNativePlatform();
+    const nativeRefreshToken = isNative
+      ? (prefetchedNativeRefresh !== undefined ? prefetchedNativeRefresh : await getNativeRefreshToken())
+      : null;
+
+    if (isNative && !nativeRefreshToken) {
+      return null;
+    }
+
+    const res = await axios.post(
+      `${api.defaults.baseURL}/api/auth/refresh`,
+      isNative ? { refreshToken: nativeRefreshToken } : {},
+      {
+        withCredentials: true,
+        timeout: 15000,
+        headers: {
+          'X-Requested-With': 'PulseClient',
+          'X-Client-Platform': isNative ? 'native' : 'web',
+        },
+      }
+    );
+
+    if (gen !== authGeneration) {
+      return null;
+    }
+
+    if (res.data?.token) {
+      inMemoryAccessToken = res.data.token;
+      if (isNative && res.data.refreshToken) {
+        await setNativeRefreshToken(res.data.refreshToken);
+      }
+      if (res.data.user) {
+        inMemoryUser = res.data.user;
+      }
+      clearSensitiveLocalStorage();
+      api.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
+      return { token: res.data.token, user: res.data.user };
+    }
+
+    throw new Error('Refresh response missing access token');
+  })().finally(() => {
+    singleFlightRefreshPromise = null;
+  });
+
+  return singleFlightRefreshPromise;
+}
+
 export const api = axios.create({
   baseURL: VITE_API_URL,
   withCredentials: true,
@@ -132,10 +206,24 @@ export const api = axios.create({
 });
 
 
+const inFlightDiagMap = new Map<string, number>();
+
 // Automatic JWT Token Injection & Client Platform Header Middleware (in-memory access token)
 api.interceptors.request.use((config) => {
+  const pathKey = `${(config.method || 'GET').toUpperCase()} ${(config.url || '').split('?')[0]}`;
+  const inFlight = (inFlightDiagMap.get(pathKey) || 0) + 1;
+  inFlightDiagMap.set(pathKey, inFlight);
+  (config as any).__diagStart = performance.now();
+  (config as any).__diagKey = pathKey;
+  if (inFlight > 1) {
+    diagLog('api.duplicate_inflight', { endpoint: pathKey, inFlight });
+  }
+  diagLog('api.req_start', { endpoint: pathKey, count: diagCount(`api:${pathKey}`) });
   if (config.headers) {
     config.headers['X-Client-Platform'] = Capacitor.isNativePlatform() ? 'native' : 'web';
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+      delete config.headers['Content-Type'];
+    }
     if (inMemoryAccessToken) {
       config.headers.Authorization = `Bearer ${inMemoryAccessToken}`;
     }
@@ -159,9 +247,23 @@ const processQueue = (error: any, token: string | null = null) => {
 
 // Response interceptor for 401 and retry logic
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const key = (response.config as any)?.__diagKey;
+    const t0 = (response.config as any)?.__diagStart;
+    if (key) {
+      inFlightDiagMap.set(key, Math.max(0, (inFlightDiagMap.get(key) || 1) - 1));
+      diagLog('api.req_ok', { endpoint: key, status: response.status, ms: Math.round(performance.now() - t0) });
+    }
+    return response;
+  },
   async (error: AxiosError) => {
     const originalRequest = error.config as any;
+    const key = originalRequest?.__diagKey;
+    const t0 = originalRequest?.__diagStart;
+    if (key) {
+      inFlightDiagMap.set(key, Math.max(0, (inFlightDiagMap.get(key) || 1) - 1));
+      diagLog('api.req_err', { endpoint: key, status: error.response?.status || 0, ms: t0 ? Math.round(performance.now() - t0) : -1 });
+    }
 
     // Handle 401 Unauthorized globally
     if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
@@ -185,56 +287,25 @@ api.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        const isNative = Capacitor.isNativePlatform();
-        const nativeRefreshToken = isNative ? await getNativeRefreshToken() : null;
+        const refreshed = await refreshSessionSingleFlight();
 
-        if (isNative && !nativeRefreshToken) {
+        if (!refreshed?.token) {
           processQueue(error, null);
           await clearAllSensitiveStorage();
-          if (!window.location.pathname.match(/\/login|\/register/)) {
-            window.location.href = '/login?expired=true';
-          }
+          handleSessionExpiredRedirect();
           return Promise.reject(error);
         }
 
-        const res = await axios.post(
-          `${api.defaults.baseURL}/api/auth/refresh`,
-          isNative ? { refreshToken: nativeRefreshToken } : {},
-          {
-            withCredentials: true,
-            headers: {
-              'X-Requested-With': 'PulseClient',
-              'X-Client-Platform': isNative ? 'native' : 'web',
-            },
-          }
-        );
-
-        if (res.data.token) {
-          inMemoryAccessToken = res.data.token;
-          if (isNative && res.data.refreshToken) {
-            await setNativeRefreshToken(res.data.refreshToken);
-          }
-          if (res.data.user) {
-            inMemoryUser = res.data.user;
-          }
-          clearSensitiveLocalStorage();
-          api.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
-          originalRequest.headers.Authorization = `Bearer ${res.data.token}`;
-
-          processQueue(null, res.data.token);
-          return api(originalRequest);
-        }
-
-        throw new Error('Refresh response missing access token');
+        originalRequest.headers.Authorization = `Bearer ${refreshed.token}`;
+        processQueue(null, refreshed.token);
+        return api(originalRequest);
       } catch (refreshError: any) {
         processQueue(refreshError, null);
 
         // Only hard-logout if the refresh token is truly rejected (401, 403)
         if (refreshError.response?.status === 401 || refreshError.response?.status === 403) {
           await clearAllSensitiveStorage();
-          if (!window.location.pathname.match(/\/login|\/register/)) {
-            window.location.href = '/login?expired=true';
-          }
+          handleSessionExpiredRedirect();
         }
         return Promise.reject(refreshError);
       } finally {
@@ -242,12 +313,14 @@ api.interceptors.response.use(
       }
     }
     
-    // Add simple retry logic for network errors (not 4xx errors)
+    // Add simple retry logic ONLY for idempotent read requests (never retry non-idempotent POST/PUT/DELETE AI calls)
     if (!originalRequest || !originalRequest.retry) {
       originalRequest.retry = 0;
     }
-    
-    if (originalRequest.retry < 1 && (!error.response || error.response.status >= 500)) {
+
+    const method = (originalRequest?.method || 'get').toLowerCase();
+    const isIdempotent = method === 'get' || method === 'head' || method === 'options';
+    if (isIdempotent && originalRequest.retry < 1 && (!error.response || error.response.status >= 500)) {
       originalRequest.retry += 1;
       return new Promise((resolve) => {
         setTimeout(() => resolve(api(originalRequest)), 1000);
@@ -266,19 +339,29 @@ export interface Hospital {
   longitude: number;
   rating: number;
   reviewCount?: number;
+  ratingSource?: string;
+  ratingVerified?: boolean;
   phone?: string;
   email?: string;
   website?: string;
-  workingHours: string;
+  workingHours?: string | null;
+  hoursVerified?: boolean;
   emergencyAvailable: boolean;
+  emergencyStatus?: string;
+  emergencyVerified?: boolean;
+  facilityType?: string;
+  addressIsGeneric?: boolean;
   recommendationScore: number;
   explanation?: string;
   photoUrl?: string;
-  distance?: number;
+  distance?: number | null;
   specialties: Array<{
     departments: string;
     averageCost: number;
+    costVerified?: boolean;
     opdTimings: string;
+    scheduleVerified?: boolean;
+    provenance?: string;
     specialty: {
       name: string;
       description: string;
@@ -451,6 +534,7 @@ export const authAPI = {
   login: async (identifier: string, password: string) => {
     const res = await api.post('/api/auth/login', { identifier, password });
     if (res.data.token) {
+      authGeneration += 1;
       inMemoryAccessToken = res.data.token;
       inMemoryUser = res.data.user || null;
       if (Capacitor.isNativePlatform() && res.data.refreshToken) {
@@ -467,6 +551,7 @@ export const authAPI = {
   register: async (name: string, email: string, mobileNumber: string, password: string, code: string) => {
     const res = await api.post('/api/auth/register', { name, email, mobileNumber, password, code });
     if (res.data.token) {
+      authGeneration += 1;
       inMemoryAccessToken = res.data.token;
       inMemoryUser = res.data.user || null;
       if (Capacitor.isNativePlatform() && res.data.refreshToken) {
@@ -479,6 +564,7 @@ export const authAPI = {
   googleAuth: async (credential: string) => {
     const res = await api.post('/api/auth/google', { credential });
     if (res.data.token) {
+      authGeneration += 1;
       inMemoryAccessToken = res.data.token;
       inMemoryUser = res.data.user || null;
       if (Capacitor.isNativePlatform() && res.data.refreshToken) {
@@ -489,51 +575,56 @@ export const authAPI = {
     return res.data;
   },
   bootstrapSession: async () => {
-    // Migrate/purge any obsolete plaintext sensitive data from localStorage
-    const legacyAccess = (() => {
-      try { return localStorage.getItem('pulse_token'); } catch { return null; }
-    })();
-    const isNative = Capacitor.isNativePlatform();
-    const nativeRefresh = isNative ? await getNativeRefreshToken() : null;
-    clearSensitiveLocalStorage();
-
-    if (!inMemoryAccessToken && legacyAccess) {
-      inMemoryAccessToken = legacyAccess;
+    if (bootstrapPromise) {
+      return bootstrapPromise;
     }
 
-    if (inMemoryAccessToken) {
-      return authAPI.verifyToken();
-    }
+    const gen = authGeneration;
+    bootstrapPromise = (async () => {
+      // Migrate/purge any obsolete plaintext sensitive data from localStorage
+      const legacyAccess = (() => {
+        try { return localStorage.getItem('pulse_token'); } catch { return null; }
+      })();
+      const isNative = Capacitor.isNativePlatform();
+      const nativeRefresh = isNative ? await getNativeRefreshToken() : null;
+      clearSensitiveLocalStorage();
 
-    if (isNative && !nativeRefresh) {
-      return null;
-    }
-
-    // Attempt silent session restore via HttpOnly cookie (web) or native Preferences refresh token
-    try {
-      const res = await axios.post(
-        `${api.defaults.baseURL}/api/auth/refresh`,
-        isNative ? { refreshToken: nativeRefresh } : {},
-        {
-          withCredentials: true,
-          headers: {
-            'X-Requested-With': 'PulseClient',
-            'X-Client-Platform': isNative ? 'native' : 'web',
-          },
-        }
-      );
-      if (res.data.token) {
-        inMemoryAccessToken = res.data.token;
-        inMemoryUser = res.data.user || null;
-        if (isNative && res.data.refreshToken) {
-          await setNativeRefreshToken(res.data.refreshToken);
-        }
-        return inMemoryUser;
+      if (!inMemoryAccessToken && legacyAccess) {
+        inMemoryAccessToken = legacyAccess;
       }
-    } catch {
-      // No active session
-    }
-    return null;
+
+      if (inMemoryAccessToken) {
+        return authAPI.verifyToken();
+      }
+
+      if (isNative && !nativeRefresh) {
+        return null;
+      }
+
+      // Single-flight silent session restore via HttpOnly cookie (web) or native SecureStorage refresh token
+      try {
+        const refreshed = await refreshSessionSingleFlight(nativeRefresh);
+        if (gen !== authGeneration) {
+          return null;
+        }
+        return refreshed?.user || inMemoryUser || null;
+      } catch (err: any) {
+        const status = err?.response?.status;
+        if (status === 401 || status === 403) {
+          await clearAllSensitiveStorage();
+          return null;
+        }
+        // Preserve stored native refresh credentials on transient network/5xx failures
+        if (isNative) {
+          throw err;
+        }
+        return null;
+      }
+    })().finally(() => {
+      bootstrapPromise = null;
+    });
+
+    return bootstrapPromise;
   },
   checkMobile: async (mobileNumber: string) => {
     const res = await api.post('/api/auth/check-mobile', { mobileNumber });
@@ -559,8 +650,11 @@ export const authAPI = {
     return res.data;
   },
   logout: async () => {
+    const token = inMemoryAccessToken;
+    authGeneration += 1;
+    inMemoryAccessToken = null;
+    inMemoryUser = null;
     try {
-      const token = inMemoryAccessToken;
       const isNative = Capacitor.isNativePlatform();
       const nativeRefresh = isNative ? await getNativeRefreshToken() : null;
       await axios.post(
@@ -591,12 +685,48 @@ export const authAPI = {
   },
 };
 
+const HOSPITAL_CACHE_TTL_MS = 60 * 1000;
+const hospitalSearchCache = new Map<string, { data: Hospital[]; ts: number }>();
+
 export const hospitalAPI = {
-  search: async (query: string, specialty: string, maxDistance: number, lat?: number, lng?: number, city?: string) => {
+  search: async (
+    query: string,
+    specialty: string,
+    maxDistance: number,
+    lat?: number,
+    lng?: number,
+    city?: string,
+    signal?: AbortSignal,
+    limit?: number
+  ) => {
+    const cacheKey =
+      typeof lat === 'number' && typeof lng === 'number'
+        ? JSON.stringify({
+            q: query || '',
+            s: specialty || '',
+            d: maxDistance,
+            lat: lat.toFixed(3),
+            lng: lng.toFixed(3),
+            l: limit || 150,
+          })
+        : null;
+
+    if (cacheKey) {
+      const cached = hospitalSearchCache.get(cacheKey);
+      if (cached && Date.now() - cached.ts < HOSPITAL_CACHE_TTL_MS) {
+        return cached.data;
+      }
+    }
+
     const res = await api.get('/api/hospitals', {
-      params: { query, specialty, maxDistance, lat, lng, city },
+      params: { query, specialty, maxDistance, lat, lng, city, ...(limit ? { limit } : {}) },
+      signal,
     });
-    return res.data.data as Hospital[];
+    const data = res.data.data as Hospital[];
+    if (cacheKey && Array.isArray(data)) {
+      hospitalSearchCache.set(cacheKey, { data, ts: Date.now() });
+    }
+    return data;
   },
   autocomplete: async (q: string, lat?: number, lng?: number, city?: string) => {
     const res = await api.get('/api/hospitals/autocomplete', {
@@ -613,9 +743,10 @@ export const hospitalAPI = {
     });
     return res.data as Hospital;
   },
-  compare: async (ids: string[], lat?: number, lng?: number) => {
+  compare: async (ids: string[], lat?: number, lng?: number, signal?: AbortSignal) => {
     const res = await api.get(`/api/hospitals/compare`, {
       params: { ids: ids.join(','), lat, lng },
+      signal,
     });
     return res.data as Hospital[];
   },
@@ -667,8 +798,7 @@ export const prescriptionAPI = {
     const formData = new FormData();
     formData.append('file', file);
     const res = await api.post('/api/prescriptions/upload', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 30000, // 30 seconds for uploads
+      timeout: 60000, // 60 seconds for mobile uploads + OCR processing
     });
     return res.data as Prescription;
   },
@@ -702,8 +832,7 @@ export const reportAPI = {
     const formData = new FormData();
     formData.append('file', file);
     const res = await api.post('/api/reports/upload', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 30000, // 30 seconds for uploads
+      timeout: 60000, // 60 seconds for mobile uploads + OCR processing
     });
     return res.data as MedicalReport;
   },

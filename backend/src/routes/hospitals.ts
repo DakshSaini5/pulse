@@ -1,6 +1,15 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../db';
-import { scoreHospital, calculateDistance } from '../services/recommendation';
+import { scoreHospital, calculateDistance, RecommendationContextMode } from '../services/recommendation';
+import {
+  classifyHospital,
+  deriveEmergencyAndHoursIntegrity,
+  deriveRatingIntegrity,
+  deriveSpecialtyCostAndSchedule,
+  isConfirmedGisArtifact,
+  isGenericPlaceholderAddress,
+  isValidLatitudeLongitude,
+} from '../services/hospitalIntegrity';
 import { authenticateToken, AuthenticatedRequest } from '../middleware/auth';
 import { generalLimiter } from '../middleware/rateLimiter';
 import { hospitalService } from '../services/HospitalService';
@@ -53,9 +62,91 @@ const hospitalCreateSchema = z.object({
   rating: z.coerce.number().min(0).max(5).optional(),
 });
 
+async function fetchReviewAggregates(hospitalIds: string[]): Promise<Map<string, { count: number; avg: number | null }>> {
+  const map = new Map<string, { count: number; avg: number | null }>();
+  if (!hospitalIds.length) return map;
+  try {
+    const groupByFn = (prisma as any)?.hospitalReview?.groupBy;
+    if (typeof groupByFn !== 'function') return map;
+    const rows = await groupByFn.call((prisma as any).hospitalReview, {
+      by: ['hospitalId'],
+      where: { hospitalId: { in: hospitalIds } },
+      _count: { id: true },
+      _avg: { rating: true },
+    });
+    if (Array.isArray(rows)) {
+      for (const r of rows) {
+        map.set(r.hospitalId, {
+          count: Number(r._count?.id || 0),
+          avg: typeof r._avg?.rating === 'number' ? r._avg.rating : null,
+        });
+      }
+    }
+  } catch {
+    // Safe fallback if review aggregate query is unavailable in mocked unit tests
+  }
+  return map;
+}
+
+function enrichHospitalRecord(
+  hosp: any,
+  reviewAggMap: Map<string, { count: number; avg: number | null }>
+) {
+  const agg = reviewAggMap.get(hosp.id) || { count: 0, avg: null };
+  const ratingInfo = deriveRatingIntegrity(agg.count, agg.avg);
+  const emergencyInfo = deriveEmergencyAndHoursIntegrity({
+    emergencyAvailable: hosp.emergencyAvailable,
+    workingHours: hosp.workingHours,
+    externalId: hosp.externalId,
+  });
+  const specialtyNames = Array.isArray(hosp.specialties)
+    ? hosp.specialties.map((s: any) => s?.specialty?.name).filter(Boolean)
+    : [];
+  const facilityType = classifyHospital(hosp.name, { specialtyNames });
+
+  const normalizedSpecialties = Array.isArray(hosp.specialties)
+    ? hosp.specialties.map((s: any) => {
+        const specMeta = deriveSpecialtyCostAndSchedule({
+          averageCost: s.averageCost,
+          opdTimings: s.opdTimings,
+          hospitalName: hosp.name,
+          classification: facilityType,
+        });
+        return {
+          ...s,
+          averageCost: specMeta.averageCost ?? 0,
+          costVerified: Boolean(s.costVerified),
+          opdTimings: s.scheduleVerified && s.opdTimings ? s.opdTimings : (specMeta.opdTimings ?? ''),
+          scheduleVerified: Boolean(s.scheduleVerified) || specMeta.scheduleVerified,
+          provenance: s.provenance || specMeta.provenance,
+        };
+      })
+    : [];
+
+  const isEmergencyVerified = Boolean(hosp.emergencyVerified) || emergencyInfo.emergencyVerified;
+  const isHoursVerified = Boolean(hosp.hoursVerified) || emergencyInfo.hoursVerified;
+
+  return {
+    ...hosp,
+    facilityType,
+    dataSource: hosp.dataSource || null,
+    rating: ratingInfo.rating,
+    reviewCount: ratingInfo.reviewCount,
+    ratingSource: ratingInfo.ratingSource,
+    ratingVerified: ratingInfo.ratingVerified,
+    emergencyAvailable: emergencyInfo.emergencyAvailable,
+    emergencyStatus: isEmergencyVerified ? 'CONFIRMED_24X7' : emergencyInfo.emergencyStatus,
+    emergencyVerified: isEmergencyVerified,
+    workingHours: isHoursVerified ? (hosp.workingHours || emergencyInfo.workingHours) : emergencyInfo.workingHours,
+    hoursVerified: isHoursVerified,
+    addressIsGeneric: isGenericPlaceholderAddress(hosp.address),
+    specialties: normalizedSpecialties,
+  };
+}
+
 // GET /api/hospitals (Public - search hospitals with pagination)
 router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response) => {
-  const { query, specialty, maxDistance, lat, lng, city, page: pageStr, limit: limitStr } = req.query;
+  const { query, specialty, maxDistance, lat, lng, city, page: pageStr, limit: limitStr, emergency, confirmedEmergency, sort } = req.query;
 
   // BUG-04 FIX: Require lat/lng — do not silently default to Delhi for any user
   if (!lat || !lng) {
@@ -65,7 +156,7 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
   const userLat = parseFloat(lat as string);
   const userLng = parseFloat(lng as string);
 
-  if (isNaN(userLat) || isNaN(userLng)) {
+  if (!isValidLatitudeLongitude(userLat, userLng)) {
     return res.status(400).json({ message: 'Invalid location coordinates provided.' });
   }
 
@@ -75,6 +166,7 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
   const limit = Math.min(300, Math.max(1, parseInt(limitStr as string) || 150));
 
   try {
+    const t0 = Date.now();
     // Search history logging if logged in
     if (req.user && (query || specialty)) {
       await prisma.searchHistory.create({
@@ -201,64 +293,118 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
 
     const whereClause = { AND: andConditions };
 
-    // Load hospitals with specialties — case-insensitive search
+    // Load hospitals with slim field projection (omits heavy specialty.description)
+    const dbStart = Date.now();
     let hospitalsList = await prisma.hospital.findMany({
       where: whereClause,
-      include: {
+      select: {
+        id: true,
+        name: true,
+        address: true,
+        latitude: true,
+        longitude: true,
+        rating: true,
+        phone: true,
+        email: true,
+        website: true,
+        workingHours: true,
+        emergencyAvailable: true,
+        emergencyVerified: true,
+        hoursVerified: true,
+        dataSource: true,
+        externalId: true,
+        photoUrl: true,
+        recommendationScore: true,
         specialties: {
-          include: {
-            specialty: true,
+          select: {
+            departments: true,
+            averageCost: true,
+            opdTimings: true,
+            provenance: true,
+            costVerified: true,
+            scheduleVerified: true,
+            specialty: {
+              select: {
+                id: true,
+                name: true,
+                category: true,
+              },
+            },
           },
         },
       },
     });
+    const dbDur = Date.now() - dbStart;
+
+    // Non-destructive GIS artifact filter (preserves clinics missing phone/externalId and OSM multipolygons)
+    const validHospitals = hospitalsList.filter((h: any) => !isConfirmedGisArtifact(h));
+    const reviewAggMap = await fetchReviewAggregates(validHospitals.map((h: any) => h.id));
 
     // Score and filter by distance radius
+    const scoreStart = Date.now();
     const activeSpecialty = targetSpecialty || querySpecialty || 'General Medicine';
-    const scored = hospitalsList
-      .map((hosp: any) => {
+    const isEmergencyFilter = emergency === 'true' || confirmedEmergency === 'true';
+    const sortMode = typeof sort === 'string' ? sort : 'recommended';
+    const mode: RecommendationContextMode = isEmergencyFilter
+      ? 'emergency'
+      : sortMode === 'rating'
+        ? 'rating'
+        : targetSpecialty || querySpecialty
+          ? 'specialty'
+          : 'nearby';
+
+    let scored = validHospitals
+      .map((rawHosp: any) => {
+        const enriched = enrichHospitalRecord(rawHosp, reviewAggMap);
         const { score, distance, explanation } = scoreHospital(
-          hosp,
+          enriched,
           activeSpecialty,
           userLat,
-          userLng
+          userLng,
+          {
+            mode,
+            reviewCount: enriched.reviewCount,
+            verifiedRating: enriched.rating,
+            emergencyVerified: enriched.emergencyVerified,
+          }
         );
 
-        // Fallback check: If the data source lacks ratings (identical 4.0 default or 0)
-        // Restore previous mock data exact values or generate pseudo-random
-        let displayRating = hosp.rating;
-        if (!displayRating || displayRating === 0 || displayRating === 4.0) {
-            let hash = 0;
-            const str = hosp.id || hosp.name || "";
-            for (let i = 0; i < str.length; i++) {
-                hash = ((hash << 5) - hash) + str.charCodeAt(i);
-                hash |= 0; 
-            }
-            displayRating = parseFloat((3.8 + (Math.abs(hash) % 12) / 10).toFixed(1));
-            
-            // Restore previous mock data array values
-            if (hosp.name.includes("Pusa")) displayRating = 4.3;
-            if (hosp.name.includes("Inderpuri")) displayRating = 4.7;
-            if (hosp.name.includes("Grover")) displayRating = 4.5;
-        }
-
         return {
-          ...hosp,
-          rating: displayRating,
+          ...enriched,
           distance,
           recommendationScore: score,
           explanation,
         };
       })
-      .filter((h: any) => h.distance <= radius);
+      .filter((h: any) => typeof h.distance === 'number' && h.distance <= radius);
 
-    // Sort by recommendation score descending
-    scored.sort((a, b) => b.recommendationScore - a.recommendationScore);
+    if (confirmedEmergency === 'true') {
+      scored = scored.filter((h: any) => h.emergencyVerified === true);
+    } else if (emergency === 'true') {
+      scored = scored.filter((h: any) => h.emergencyAvailable === true);
+    }
+
+    if (sortMode === 'distance') {
+      scored.sort((a: any, b: any) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
+    } else if (sortMode === 'rating') {
+      scored.sort((a: any, b: any) => {
+        if ((b.reviewCount > 0 ? 1 : 0) !== (a.reviewCount > 0 ? 1 : 0)) {
+          return (b.reviewCount > 0 ? 1 : 0) - (a.reviewCount > 0 ? 1 : 0);
+        }
+        if (b.rating !== a.rating) return b.rating - a.rating;
+        return (a.distance ?? Infinity) - (b.distance ?? Infinity);
+      });
+    } else {
+      scored.sort((a: any, b: any) => b.recommendationScore - a.recommendationScore);
+    }
 
     // Apply pagination after scoring and filtering
     const total = scored.length;
     const start = (page - 1) * limit;
     const paginated = scored.slice(start, start + limit);
+    const scoreDur = Date.now() - scoreStart;
+    const totalDur = Date.now() - t0;
+    res.setHeader('Server-Timing', `db;dur=${dbDur}, score;dur=${scoreDur}, total;dur=${totalDur}`);
 
     return res.json({
       data: paginated,
@@ -279,8 +425,9 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
 router.get('/saved', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.user!.id;
   const { lat, lng } = req.query;
-  const userLat = lat ? parseFloat(lat as string) : 28.6139;
-  const userLng = lng ? parseFloat(lng as string) : 77.2090;
+  const parsedLat = lat !== undefined ? parseFloat(lat as string) : NaN;
+  const parsedLng = lng !== undefined ? parseFloat(lng as string) : NaN;
+  const hasCoords = Number.isFinite(parsedLat) && Number.isFinite(parsedLng) && parsedLat >= -90 && parsedLat <= 90 && parsedLng >= -180 && parsedLng <= 180;
 
   try {
     const saved = await prisma.savedHospital.findMany({
@@ -298,18 +445,26 @@ router.get('/saved', authenticateToken, async (req: AuthenticatedRequest, res: R
       }
     });
 
+    const savedReviewAggMap = await fetchReviewAggregates(saved.map(s => s.hospital.id));
     const result = saved.map(s => {
-      // Calculate scores dynamically relative to user coordinates
-      const { score, explanation } = scoreHospital(
-        s.hospital as any,
+      const enriched = enrichHospitalRecord(s.hospital, savedReviewAggMap);
+      const { score, distance, explanation } = scoreHospital(
+        enriched,
         'General Medicine',
-        userLat,
-        userLng
+        hasCoords ? parsedLat : null,
+        hasCoords ? parsedLng : null,
+        {
+          mode: 'nearby',
+          reviewCount: enriched.reviewCount,
+          verifiedRating: enriched.rating,
+          emergencyVerified: enriched.emergencyVerified,
+        }
       );
       return {
-        ...s.hospital,
+        ...enriched,
+        distance: hasCoords ? distance : null,
         recommendationScore: score,
-        explanation
+        explanation,
       };
     });
 
@@ -328,8 +483,9 @@ router.get('/compare', async (req: Request, res: Response) => {
   }
 
   const idsArray = (ids as string).split(',');
-  const userLat = lat ? parseFloat(lat as string) : 28.6139;
-  const userLng = lng ? parseFloat(lng as string) : 77.2090;
+  const parsedLat = lat !== undefined ? parseFloat(lat as string) : NaN;
+  const parsedLng = lng !== undefined ? parseFloat(lng as string) : NaN;
+  const hasCoords = Number.isFinite(parsedLat) && Number.isFinite(parsedLng) && parsedLat >= -90 && parsedLat <= 90 && parsedLng >= -180 && parsedLng <= 180;
 
   try {
     const hospitals = await prisma.hospital.findMany({
@@ -343,13 +499,26 @@ router.get('/compare', async (req: Request, res: Response) => {
       },
     });
 
-    // Append dynamic default match scores
+    const compareReviewAggMap = await fetchReviewAggregates(hospitals.map(h => h.id));
     const scored = hospitals.map(hosp => {
-      const { score, explanation } = scoreHospital(hosp as any, 'General Medicine', userLat, userLng);
+      const enriched = enrichHospitalRecord(hosp, compareReviewAggMap);
+      const { score, distance, explanation } = scoreHospital(
+        enriched,
+        'General Medicine',
+        hasCoords ? parsedLat : null,
+        hasCoords ? parsedLng : null,
+        {
+          mode: 'comparison',
+          reviewCount: enriched.reviewCount,
+          verifiedRating: enriched.rating,
+          emergencyVerified: enriched.emergencyVerified,
+        }
+      );
       return {
-        ...hosp,
+        ...enriched,
+        distance: hasCoords ? distance : null,
         recommendationScore: score,
-        explanation
+        explanation,
       };
     });
 
@@ -403,12 +572,16 @@ router.get('/autocomplete', async (req: Request, res: Response) => {
       };
     }
 
-    // 1. Search matching hospitals in the user's city (top 5)
-    const hospitals = await prisma.hospital.findMany({
+    // 1. Search matching hospitals in the user's city (top 5, filtering GIS artifacts)
+    const rawHospitals = await prisma.hospital.findMany({
       where: hospitalWhereClause,
-      select: { id: true, name: true },
-      take: 5
+      select: { id: true, name: true, phone: true, website: true },
+      take: 10
     });
+    const hospitals = rawHospitals
+      .filter((h) => !isConfirmedGisArtifact(h))
+      .slice(0, 5)
+      .map(({ id, name }) => ({ id, name }));
 
     // 2. Search matching tests & specialties (top 6 — global, not city-scoped)
     const matchingTests = findMatchingTests(queryText).slice(0, 4).map(t => ({
@@ -443,8 +616,11 @@ router.get('/autocomplete', async (req: Request, res: Response) => {
 router.get('/:id', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { lat, lng, specialty } = req.query;
-  const userLat = lat ? parseFloat(lat as string) : 28.6139;
-  const userLng = lng ? parseFloat(lng as string) : 77.2090;
+  const parsedLat = lat !== undefined ? parseFloat(lat as string) : NaN;
+  const parsedLng = lng !== undefined ? parseFloat(lng as string) : NaN;
+  const hasCoords = isValidLatitudeLongitude(parsedLat, parsedLng);
+  const userLat = hasCoords ? parsedLat : null;
+  const userLng = hasCoords ? parsedLng : null;
   try {
     const hospital = await prisma.hospital.findUnique({
       where: { id },
@@ -461,6 +637,9 @@ router.get('/:id', async (req: Request, res: Response) => {
       return res.status(404).json({ message: 'Hospital clinic not found.' });
     }
 
+    const detailReviewAggMap = await fetchReviewAggregates([hospital.id]);
+    const enriched = enrichHospitalRecord(hospital, detailReviewAggMap);
+
     let targetSpecialty = specialty as string;
     if (!targetSpecialty) {
       if (hospital.specialties && hospital.specialties.length > 0) {
@@ -470,14 +649,24 @@ router.get('/:id', async (req: Request, res: Response) => {
       }
     }
 
-    const { score, explanation } = scoreHospital(hospital as any, targetSpecialty, userLat, userLng);
-    const distance = calculateDistance(userLat, userLng, hospital.latitude, hospital.longitude);
+    const { score, distance, explanation } = scoreHospital(
+      enriched,
+      targetSpecialty,
+      userLat,
+      userLng,
+      {
+        mode: 'nearby',
+        reviewCount: enriched.reviewCount,
+        verifiedRating: enriched.rating,
+        emergencyVerified: enriched.emergencyVerified,
+      }
+    );
 
     return res.json({
-      ...hospital,
+      ...enriched,
       recommendationScore: score,
       explanation,
-      distance
+      distance,
     });
   } catch (err) {
     console.error(err);

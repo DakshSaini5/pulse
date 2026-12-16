@@ -61,9 +61,9 @@ async function flushBatch(hospitals: any[]) {
       longitude: h.longitude,
       phone: h.phone,
       website: h.website,
-      rating: 4.0,
-      workingHours: 'Open 24 Hours',
-      emergencyAvailable: h.isHospital,
+      rating: 0,
+      workingHours: h.openingHours || '',
+      emergencyAvailable: h.emergencyTag === 'yes',
       photoUrl: ''
     }));
 
@@ -107,8 +107,8 @@ async function flushBatch(hospitals: any[]) {
               hospitalId: dbId,
               specialtyId: specId,
               departments: sName,
-              averageCost: 500,
-              opdTimings: '09:00 AM - 05:00 PM'
+              averageCost: 0,
+              opdTimings: h.openingHours || ''
             });
           }
         });

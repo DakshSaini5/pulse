@@ -41,12 +41,11 @@ export class GooglePlacesAdapter implements IHospitalProvider {
           website = detailsData.result.website;
         }
 
-        // Construct photo URL if available
+        // Store photo reference only — never embed raw GOOGLE_PLACES_API_KEY in client-facing URLs
         let photoUrl = undefined;
         if (place.photos && place.photos.length > 0) {
           const photoRef = place.photos[0].photo_reference;
-          // This endpoint redirects to the actual image, we can just save this URL
-          photoUrl = `https://maps.googleapis.com/maps/api/place/photo?maxwidth=800&photo_reference=${photoRef}&key=${this.apiKey}`;
+          photoUrl = `google-place-photo:${photoRef}`;
         }
 
         hospitals.push({

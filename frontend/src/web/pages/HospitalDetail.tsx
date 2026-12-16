@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@core/context/AuthContext';
 import { formatIndianPhoneNumber, getDialerHref } from '@core/utils/phoneFormatter';
+import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating } from '@core/utils/hospitalLinks';
 import { getHospitalLocality } from '@core/utils/utils';
 import toast from 'react-hot-toast';
 
@@ -153,21 +154,36 @@ export const HospitalDetail: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-3 pt-2 text-sm font-semibold">
-          {hospital.rating > 0 && totalReviews > 0 ? (
+          {hasGenuinePulseRating({ rating: hospital.rating, reviewCount: totalReviews, ratingVerified: hospital.ratingVerified }) ? (
             <span className="flex items-center gap-1.5 text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg text-sm font-semibold">
               <Star className="w-4 h-4 fill-[#B45309] text-[#B45309]" />
-              <span>Google rating {hospital.rating.toFixed(1)} ({totalReviews} reviews)</span>
+              <span>Pulse rating {hospital.rating.toFixed(1)} ({totalReviews} reviews)</span>
             </span>
-          ) : null}
+          ) : (
+            <a
+              href={buildHospitalGoogleSearchUrl(hospital.name, hospital.address, 'reviews and rating')}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hospital.name, hospital.address, 'reviews and rating'))}
+              className="flex items-center gap-1.5 text-[#1A3BAA] dark:text-blue-400 bg-[#EEF2FC] dark:bg-blue-950/40 px-3 py-1.5 rounded-lg text-sm font-semibold hover:underline"
+            >
+              <Star className="w-4 h-4 text-[#1A3BAA] dark:text-blue-400" />
+              <span>Search rating on Google</span>
+            </a>
+          )}
 
           {hospital.emergencyAvailable && (
-            <span className="bg-emerald-50 text-[#12805C] border border-[#12805C]/30 dark:bg-emerald-950/40 dark:border-emerald-900 px-3 py-1.5 rounded-lg text-sm font-semibold">
-              24×7 emergency care
+            <span className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${
+              hospital.emergencyVerified
+                ? 'bg-emerald-50 text-[#12805C] border-[#12805C]/30 dark:bg-emerald-950/40 dark:border-emerald-900'
+                : 'bg-amber-50 text-amber-800 border-amber-300/60 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-700/50'
+            }`}>
+              {hospital.emergencyVerified ? '24×7 emergency care' : 'Emergency reported (unverified)'}
             </span>
           )}
 
-          {hospital.distance ? (
-            <span className="bg-[#EEF2FC] text-[#1A3BAA] border border-[#1A3BAA]/20 px-3 py-1.5 rounded-lg text-sm font-medium">
+          {typeof hospital.distance === 'number' ? (
+            <span className="bg-[#EEF2FC] dark:bg-blue-950/50 text-[#1A3BAA] dark:text-blue-300 border border-[#1A3BAA]/20 dark:border-blue-800/60 px-3 py-1.5 rounded-lg text-sm font-medium">
               {hospital.distance.toFixed(1)} km from your location
             </span>
           ) : null}
@@ -184,24 +200,49 @@ export const HospitalDetail: React.FC = () => {
             </h2>
             
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {hospital.specialties?.map((spec, index) => (
-                <div key={index} className="p-4 bg-surface dark:bg-slate-800 border border-pulseBorder dark:border-slate-700 rounded-xl space-y-2">
-                  <span className="text-sm font-bold text-slate-900 dark:text-white block">
-                    {spec.specialty.name}
-                  </span>
-                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                    {spec.specialty.description}
-                  </p>
-                  {spec.averageCost > 0 && (
+              {hospital.specialties && hospital.specialties.length > 0 ? (
+                hospital.specialties.map((spec, index) => (
+                  <div key={index} className="p-4 bg-surface dark:bg-slate-800 border border-pulseBorder dark:border-slate-700 rounded-xl space-y-2">
+                    <span className="text-sm font-bold text-slate-900 dark:text-white block">
+                      {spec.specialty.name}
+                    </span>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {spec.specialty.description}
+                    </p>
                     <div className="pt-2 border-t border-pulseBorder dark:border-slate-700 flex justify-between items-center text-sm text-slate-600 dark:text-slate-400">
                       <span>Consultation fee</span>
-                      <span className="font-semibold text-slate-900 dark:text-white">
-                        ₹{spec.averageCost}
-                      </span>
+                      {spec.averageCost > 0 ? (
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          ₹{spec.averageCost}
+                        </span>
+                      ) : (
+                        <a
+                          href={buildHospitalGoogleSearchUrl(hospital.name, hospital.address, `${spec.specialty.name} consultation fee`)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hospital.name, hospital.address, `${spec.specialty.name} consultation fee`))}
+                          className="text-xs font-semibold text-[#1A3BAA] dark:text-blue-400 hover:underline"
+                        >
+                          Check fee on Google
+                        </a>
+                      )}
                     </div>
-                  )}
+                  </div>
+                ))
+              ) : (
+                <div className="col-span-full p-4 bg-surface dark:bg-slate-800 border border-pulseBorder dark:border-slate-700 rounded-xl flex items-center justify-between gap-3">
+                  <span className="text-sm text-slate-600 dark:text-slate-400">Department list not available.</span>
+                  <a
+                    href={buildHospitalGoogleSearchUrl(hospital.name, hospital.address, 'departments and specialties')}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hospital.name, hospital.address, 'departments and specialties'))}
+                    className="text-sm font-semibold text-[#1A3BAA] dark:text-blue-400 hover:underline shrink-0"
+                  >
+                    Search departments on Google
+                  </a>
                 </div>
-              ))}
+              )}
             </div>
           </div>
 
@@ -289,12 +330,28 @@ export const HospitalDetail: React.FC = () => {
             </h3>
             
             <div className="space-y-4 text-sm font-medium">
-              {hospital.workingHours && !hospital.workingHours.toLowerCase().includes('contact facility') && (
+              {hospital.workingHours && !hospital.workingHours.toLowerCase().includes('contact facility') ? (
                 <div className="flex items-start gap-3">
                   <Clock className="w-5 h-5 text-[#1A3BAA] shrink-0 mt-0.5" />
                   <div>
                     <span className="text-sm text-slate-500 font-semibold block">Visiting and OPD hours</span>
                     <span className="text-sm text-slate-900 dark:text-white mt-1 block">{hospital.workingHours}</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-start gap-3">
+                  <Clock className="w-5 h-5 text-[#1A3BAA] shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-sm text-slate-500 font-semibold block">Visiting and OPD hours</span>
+                    <a
+                      href={buildHospitalGoogleSearchUrl(hospital.name, hospital.address, 'opening hours and OPD timings')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hospital.name, hospital.address, 'opening hours and OPD timings'))}
+                      className="text-sm text-[#1A3BAA] dark:text-blue-400 hover:underline mt-1 block font-semibold"
+                    >
+                      Search OPD & opening hours on Google
+                    </a>
                   </div>
                 </div>
               )}
@@ -312,10 +369,11 @@ export const HospitalDetail: React.FC = () => {
                     </div>
                   ) : (
                     <a 
-                      href={`https://www.google.com/search?q=phone+number+for+${encodeURIComponent(hospital.name)}+${encodeURIComponent(hospital.address)}`} 
+                      href={buildHospitalGoogleSearchUrl(hospital.name, hospital.address, 'phone number')}
                       target="_blank" 
                       rel="noopener noreferrer"
-                      className="text-[#1A3BAA] hover:underline mt-1 block font-semibold flex items-center gap-1"
+                      onClick={(e) => handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hospital.name, hospital.address, 'phone number'))}
+                      className="text-[#1A3BAA] dark:text-blue-400 hover:underline mt-1 block font-semibold flex items-center gap-1"
                     >
                       <span>Search helpline on Google</span>
                       <Globe className="w-4 h-4 text-slate-400" />
@@ -324,13 +382,35 @@ export const HospitalDetail: React.FC = () => {
                 </div>
               </div>
 
-              {hospital.website && (
+              {hospital.website ? (
                 <div className="flex items-start gap-3">
                   <Globe className="w-5 h-5 text-[#1A3BAA] shrink-0 mt-0.5" />
                   <div>
                     <span className="text-sm text-slate-500 font-semibold block">Website</span>
-                    <a href={`https://${hospital.website}`} target="_blank" rel="noopener noreferrer" className="text-sm text-[#1A3BAA] hover:underline mt-1 block break-all">
+                    <a
+                      href={hospital.website.startsWith('http') ? hospital.website : `https://${hospital.website}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => handleExternalLinkClick(e, hospital.website!.startsWith('http') ? hospital.website! : `https://${hospital.website}`)}
+                      className="text-sm text-[#1A3BAA] dark:text-blue-400 hover:underline mt-1 block break-all"
+                    >
                       {hospital.website}
+                    </a>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-start gap-3">
+                  <Globe className="w-5 h-5 text-[#1A3BAA] shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-sm text-slate-500 font-semibold block">Website</span>
+                    <a
+                      href={buildHospitalGoogleSearchUrl(hospital.name, hospital.address, 'official website')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hospital.name, hospital.address, 'official website'))}
+                      className="text-sm text-[#1A3BAA] dark:text-blue-400 hover:underline mt-1 block font-semibold"
+                    >
+                      Search official website on Google
                     </a>
                   </div>
                 </div>

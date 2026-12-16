@@ -7,6 +7,7 @@ import {
   HeartPulse, ArrowLeftRight, Star, Phone, CheckSquare, ClipboardList
 } from 'lucide-react';
 import { PulseLogo } from '../components/PulseLogo';
+import { isNativeApp } from '@core/utils/platform';
 
 // Lightweight IntersectionObserver hook for 1-time scroll entrance animations
 const useInViewOnce = (threshold = 0.12) => {
@@ -769,7 +770,10 @@ export const PublicLanding: React.FC = () => {
         </div>
       </section>
 
-      {/* 4. HOW PULSE WORKS (White band) */}
+      {/* Website-only marketing, explainer, FAQ & CTA sections (hidden inside installed Android app) */}
+      {!isNativeApp && (
+        <>
+          {/* 4. HOW PULSE WORKS (White band) */}
       <section className="py-12 sm:py-16 max-w-[1200px] mx-auto text-left">
         <h2 className="text-[22px] sm:text-[30px] font-bold text-[#121414] dark:text-white leading-[1.3] tracking-[-0.02em] mb-8">
           How Pulse works
@@ -979,6 +983,8 @@ export const PublicLanding: React.FC = () => {
           </Link>
         </div>
       </section>
+        </>
+      )}
 
     </div>
   );

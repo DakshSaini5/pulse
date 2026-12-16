@@ -50,7 +50,7 @@ const LocationModal: React.FC<Props> = ({ isOpen, onClose }) => {
   const handleUseGPS = async () => {
     setGpsLoading(true);
     try {
-      const success = await requestGPSLocation();
+      const success = await requestGPSLocation(true);
       if (success) {
         toast.success('Location updated from device GPS!');
         onClose();

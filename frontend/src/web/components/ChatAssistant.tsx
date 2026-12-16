@@ -546,8 +546,17 @@ const ChatAssistant: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (!isNativeApp || !isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
   return (
-    <div className="fixed bottom-24 right-4 sm:bottom-8 sm:right-8 z-50 flex flex-col items-end pointer-events-none">
+    <div className={`fixed ${isNativeApp && isOpen && isKeyboardActive ? 'bottom-2 left-2 right-2' : 'bottom-24 right-4'} sm:bottom-8 sm:right-8 sm:left-auto z-50 flex flex-col items-end pointer-events-none`}>
       {/* 56px Icon-Only Circle FAB - Never overlaps mobile tab bar or footer */}
       {!isOpen && !isKeyboardActive && (
         <button
@@ -570,7 +579,7 @@ const ChatAssistant: React.FC = () => {
 
       {/* Chat Window */}
       {isOpen && (
-        <div className="w-full sm:w-[400px] h-[450px] sm:h-[500px] max-h-[80vh] flex flex-col bg-slate-900 border border-slate-700 rounded-2xl shadow-xl overflow-hidden animate-in slide-in-from-bottom-5 fade-in duration-300 pointer-events-auto transition-all">
+        <div className={`w-full sm:w-[400px] ${isNativeApp ? 'h-[min(450px,calc(100dvh-env(safe-area-inset-top)-1.5rem))] max-h-[calc(100dvh-env(safe-area-inset-top)-1.5rem)]' : 'h-[450px] max-h-[80vh]'} sm:h-[500px] flex flex-col bg-slate-900 border border-slate-700 rounded-2xl shadow-xl overflow-hidden animate-in slide-in-from-bottom-5 fade-in duration-300 pointer-events-auto transition-all`}>
 
           {/* Header */}
           <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700 bg-slate-950">

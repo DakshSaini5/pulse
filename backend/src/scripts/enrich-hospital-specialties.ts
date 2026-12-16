@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { classifyHospital, isMultispecialityCandidate } from '../services/hospitalIntegrity';
 
 const prisma = new PrismaClient();
 
@@ -29,49 +30,8 @@ function inferSpecialtiesForHospital(name: string, isEmergency: boolean): string
   specs.add('General Medicine');
   if (isEmergency) specs.add('Emergency Medicine');
 
-  // Major hospital brands, tertiary multi-specialty facilities & govt hospitals
-  const isMajorBrand = 
-    lower.includes('apollo') ||
-    lower.includes('fortis') ||
-    lower.includes('max') ||
-    lower.includes('manipal') ||
-    lower.includes('sparsh') ||
-    lower.includes('prakriya') ||
-    lower.includes('venkateshwar') ||
-    lower.includes('medanta') ||
-    lower.includes('narayana') ||
-    lower.includes('aiims') ||
-    lower.includes('columbia asia') ||
-    lower.includes('aster') ||
-    lower.includes('sakra') ||
-    lower.includes('blk') ||
-    lower.includes('ganga ram') ||
-    lower.includes('safdarjung') ||
-    lower.includes('ram manohar lohia') ||
-    lower.includes('lok nayak') ||
-    lower.includes('hindu rao') ||
-    lower.includes('jayadeva') ||
-    lower.includes('nimhans') ||
-    lower.includes('kims') ||
-    lower.includes('mallya');
-
-  const isGeneralOrMultiFacility = 
-    isMajorBrand ||
-    lower.includes('multispeciality') ||
-    lower.includes('multi speciality') ||
-    lower.includes('multi-speciality') ||
-    lower.includes('super speciality') ||
-    lower.includes('superspeciality') ||
-    lower.includes('super-speciality') ||
-    lower.includes('general hospital') ||
-    lower.includes('district hospital') ||
-    lower.includes('civil hospital') ||
-    lower.includes('government hospital') ||
-    lower.includes('govt hospital') ||
-    lower.includes('municipal hospital') ||
-    lower.includes('medical college') ||
-    lower.includes('institute of medical') ||
-    lower.includes('hospital & research');
+  const classification = classifyHospital(name);
+  const isGeneralOrMultiFacility = isMultispecialityCandidate(name, classification);
 
   if (isGeneralOrMultiFacility) {
     specs.add('Cardiology');
@@ -183,7 +143,7 @@ async function main() {
             specialtyId: specId,
             departments: `${specName} Department`,
             averageCost: 0.0,
-            opdTimings: hosp.workingHours || 'Contact facility to confirm',
+            opdTimings: '',
           });
           totalNewMappings++;
         }

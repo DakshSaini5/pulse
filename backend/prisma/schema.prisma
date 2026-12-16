@@ -51,6 +51,15 @@ model Hospital {
   emergencyAvailable  Boolean            @default(false)
   photoUrl            String?
   externalId          String?            @unique // For Google Place ID or other provider IDs
+  dataSource          String?
+  sourceUpdatedAt     DateTime?
+  osmType             String?
+  osmId               String?
+  ratingSource        String?
+  emergencyVerified   Boolean            @default(false)
+  hoursVerified       Boolean            @default(false)
+  emergencyVerifiedAt DateTime?
+  hoursVerifiedAt     DateTime?
   recommendationScore Float              @default(0.0)
   createdAt           DateTime           @default(now())
   
@@ -58,6 +67,8 @@ model Hospital {
   savedBy             SavedHospital[]
   specialties         HospitalSpecialty[]
   recommendations     Recommendation[]
+
+  @@index([latitude, longitude])
 }
 
 model Specialty {
@@ -71,11 +82,15 @@ model Specialty {
 }
 
 model HospitalSpecialty {
-  hospitalId   String
-  specialtyId  String
-  departments  String // Comma separated specific departments
-  averageCost  Float  @default(0.0)
-  opdTimings   String @default("09:00 AM - 05:00 PM")
+  hospitalId       String
+  specialtyId      String
+  departments      String // Comma separated specific departments
+  averageCost      Float     @default(0.0)
+  opdTimings       String    @default("09:00 AM - 05:00 PM")
+  provenance       String?
+  costVerified     Boolean   @default(false)
+  scheduleVerified Boolean   @default(false)
+  verifiedAt       DateTime?
   
   hospital     Hospital  @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
   specialty    Specialty @relation(fields: [specialtyId], references: [id], onDelete: Cascade)

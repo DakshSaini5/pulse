@@ -2,6 +2,7 @@ import express, { Response } from 'express';
 import { prisma } from '../db';
 import { authenticateToken, AuthenticatedRequest } from '../middleware/auth';
 import { validate, reviewSchema } from '../middleware/validate';
+import { generalLimiter } from '../middleware/rateLimiter';
 
 const router = express.Router();
 
@@ -42,7 +43,7 @@ router.get('/:hospitalId/reviews', async (req, res: Response) => {
 });
 
 // Post a review
-router.post('/:hospitalId/reviews', authenticateToken, validate(reviewSchema), async (req: AuthenticatedRequest, res: Response) => {
+router.post('/:hospitalId/reviews', generalLimiter, authenticateToken, validate(reviewSchema), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { hospitalId } = req.params;
     const { rating, reviewText } = req.body;
@@ -80,23 +81,29 @@ router.post('/:hospitalId/reviews', authenticateToken, validate(reviewSchema), a
         }
       });
       
-      // Calculate new average rating
+      // Calculate new average rating & count from eligible Pulse reviews
       const allReviews = await tx.hospitalReview.aggregate({
         where: { hospitalId },
-        _avg: { rating: true }
+        _avg: { rating: true },
+        _count: { id: true }
       });
-      
-      const newAvg = allReviews._avg.rating || rating;
-      
+
+      const newAvg = allReviews._avg.rating !== null ? Number(allReviews._avg.rating.toFixed(2)) : rating;
+      const reviewCount = allReviews._count.id || 1;
+
       await tx.hospital.update({
         where: { id: hospitalId },
         data: { rating: newAvg }
       });
-      
-      return newReview;
+
+      return { newReview, newAvg, reviewCount };
     });
-    
-    res.status(201).json(review);
+
+    res.status(201).json({
+      ...review.newReview,
+      averageRating: review.newAvg,
+      reviewCount: review.reviewCount
+    });
   } catch (error) {
     res.status(500).json({ message: 'Failed to submit review' });
   }

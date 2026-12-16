@@ -16,10 +16,9 @@ import { PrescriptionCenter } from './pages/PrescriptionCenter';
 import { HealthTrends } from './pages/HealthTrends';
 import { Terms } from './pages/Terms';
 
-// Lazy load heavy pages
-const Search = lazy(() => import('./pages/Search').then(m => ({ default: m.Search })));
-const HospitalDetail = lazy(() => import('./pages/HospitalDetail').then(m => ({ default: m.HospitalDetail })));
-const ReportCenter = lazy(() => import('./pages/ReportCenter').then(m => ({ default: m.ReportCenter })));
+import { Search } from './pages/Search';
+import { HospitalDetail } from './pages/HospitalDetail';
+import { ReportCenter } from './pages/ReportCenter';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { Login } from './pages/Login';
 import { Register } from './pages/Register';
@@ -37,6 +36,7 @@ import { Disclaimer } from './pages/Disclaimer';
 import { HowItWorks } from './pages/HowItWorks';
 import { PulsePlus } from './pages/PulsePlus';
 import { MedicalTerms } from './pages/MedicalTerms';
+import { attachGlobalDiagListeners, diagCount, diagLog } from '../core/utils/diag';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -51,6 +51,7 @@ const ScrollToTop: React.FC = () => {
   const { pathname } = useLocation();
 
   useEffect(() => {
+    diagLog('nav.route_change', { pathname, count: diagCount('nav.route') });
     window.scrollTo(0, 0);
   }, [pathname]);
 
@@ -68,9 +69,6 @@ const NativeHandler: React.FC = () => {
 
     const initNative = async () => {
       try {
-        await StatusBar.setStyle({ style: Style.Dark });
-        await StatusBar.setBackgroundColor({ color: '#0B0F19' });
-        
         // Request Notification permissions for Play Store requirements
         const permStatus = await LocalNotifications.checkPermissions();
         if (permStatus.display !== 'granted') {
@@ -103,6 +101,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   const { user, loading } = useAuth();
   
   if (loading) {
+    diagLog('guard.protected_loading_spinner', { count: diagCount('guard.spinner') });
     return (
       <div className="min-h-[60vh] flex items-center justify-center bg-transparent">
         <div className="w-12 h-12 rounded-full border-4 border-slate-200 dark:border-slate-800 border-t-primary animate-spin" />
@@ -136,7 +135,27 @@ const AdminRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return <>{children}</>;
 };
 
+const DiagSuspenseFallback: React.FC = () => {
+  useEffect(() => {
+    const t0 = performance.now();
+    diagLog('suspense.fallback_mount', { count: diagCount('suspense.fallback') });
+    return () => {
+      diagLog('suspense.fallback_unmount', { ms: Math.round(performance.now() - t0) });
+    };
+  }, []);
+  return (
+    <div className="min-h-[60vh] flex items-center justify-center bg-transparent">
+      <div className="w-12 h-12 rounded-full border-4 border-slate-200 dark:border-slate-800 border-t-primary animate-spin" />
+    </div>
+  );
+};
+
 export const App: React.FC = () => {
+  useEffect(() => {
+    attachGlobalDiagListeners();
+    diagLog('app.root_mount', { count: diagCount('app.root') });
+    return () => diagLog('app.root_unmount');
+  }, []);
   return (
     <QueryClientProvider client={queryClient}>
       <Router>
@@ -146,7 +165,7 @@ export const App: React.FC = () => {
           <ThemeProvider>
             <LocationProvider>
               <Layout>
-                <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center bg-transparent"><div className="w-12 h-12 rounded-full border-4 border-slate-200 dark:border-slate-800 border-t-primary animate-spin" /></div>}>
+                <Suspense fallback={<DiagSuspenseFallback />}>
                 <Routes>
                 {/* Public Pages */}
                 <Route path="/" element={<Landing />} />

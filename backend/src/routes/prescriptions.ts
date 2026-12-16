@@ -17,6 +17,7 @@ import {
   streamCloudinaryAsset,
   verifyFileAccessToken,
 } from '../utils/fileSecurity';
+import { evaluateDosageSafety, evaluatePrescriptionDosages } from '../utils/dosageSafety';
 
 const router = Router();
 
@@ -320,6 +321,19 @@ router.post('/:id/verify', authenticateToken, documentAiLimiter, async (req: Aut
 
     const textToAnalyze = String(verifiedData?.rawText || pres.ocrResult?.rawText || '').substring(0, 15000);
 
+    // Server-side dosage safety gate: reject unconfirmed HIGH-severity implausible dosages (cannot be bypassed via raw API)
+    if (verifiedData?.medicines && Array.isArray(verifiedData.medicines)) {
+      const preFlags = evaluatePrescriptionDosages(verifiedData.medicines);
+      const hasHighPreFlag = preFlags.some((f) => f.severity === 'HIGH');
+      if (hasHighPreFlag && req.body?.confirmFlaggedDosage !== true && verifiedData?.confirmFlaggedDosage !== true) {
+        return res.status(422).json({
+          message: 'Implausible dosage detected. Confirm or correct the dosage before running AI analysis.',
+          requiresDosageConfirmation: true,
+          dosageWarnings: preFlags,
+        });
+      }
+    }
+
     let medicinesData: any[] = [];
     let totalTokensUsed = 0;
 
@@ -327,23 +341,50 @@ router.post('/:id/verify', authenticateToken, documentAiLimiter, async (req: Aut
     if (verifiedData?.medicines && Array.isArray(verifiedData.medicines) && verifiedData.medicines.length > 0 && verifiedData.medicines.some((m: any) => m.name && m.name.trim() !== '')) {
       console.log(`Enriching user-verified medicine fields for prescription ${id}`);
       const validMedicines = verifiedData.medicines.filter((m: any) => m.name && m.name.trim() !== '');
-      const enrichResult = await enrichMedicinesWithGemini(validMedicines);
+      // Mask HIGH-severity implausible dosages before calling Gemini so AI never emits actionable dosing for e.g. 500g
+      const safeInputForAi = validMedicines.map((m: any) => {
+        const flag = evaluateDosageSafety(m.name, m.dosage || '');
+        if (flag && flag.severity === 'HIGH') {
+          return { ...m, dosage: '[FLAGGED IMPLAUSIBLE DOSAGE — DO NOT RECOMMEND DOSING]' };
+        }
+        return m;
+      });
+      const enrichResult: any = await enrichMedicinesWithGemini(safeInputForAi);
+      if (enrichResult?.aiError) {
+        return res.status(503).json({
+          message: 'AI prescription explanation service is temporarily unavailable. Your extracted medicines are preserved; please try again.',
+          code: 'AI_UNAVAILABLE',
+        });
+      }
       totalTokensUsed = enrichResult.tokensUsed;
       
-      medicinesData = enrichResult.medicines.map((m: any) => ({
-        prescriptionId: id,
-        medicineName: m.name,
-        chemicalCompound: m.chemicalCompound || null,
-        drugClass: m.drugClass || null,
-        dosage: m.dosage || '',
-        instructions: m.instructions || '',
-        simplifiedExplanation: m.simplifiedExplanation || `${m.name} is a medication used as instructed.`,
-        sideEffects: m.sideEffects || 'Mild stomach upset, nausea, or dizziness.',
-        drugInteractions: m.drugInteractions || 'Check compatibility with other active medications.',
-      }));
+      medicinesData = validMedicines.map((orig: any, idx: number) => {
+        const enriched = enrichResult.medicines[idx] || {};
+        const flag = evaluateDosageSafety(orig.name, orig.dosage || '');
+        return {
+          prescriptionId: id,
+          medicineName: orig.name,
+          chemicalCompound: enriched.chemicalCompound || null,
+          drugClass: enriched.drugClass || null,
+          dosage: orig.dosage || '',
+          instructions: orig.instructions || '',
+          simplifiedExplanation:
+            flag && flag.severity === 'HIGH'
+              ? `[DOSAGE SAFETY WARNING: ${flag.reason}] Original dosage "${orig.dosage}" preserved. Do not take this dose until verified by a licensed doctor or pharmacist.`
+              : enriched.simplifiedExplanation || `${orig.name} is a medication used as instructed.`,
+          sideEffects: enriched.sideEffects || 'Mild stomach upset, nausea, or dizziness.',
+          drugInteractions: enriched.drugInteractions || 'Check compatibility with other active medications.',
+        };
+      });
     } else {
       console.log(`Running standard raw text parser for prescription ${id}`);
-      const parseResult = await parsePrescriptionWithGemini(textToAnalyze);
+      const parseResult: any = await parsePrescriptionWithGemini(textToAnalyze);
+      if (parseResult?.aiError) {
+        return res.status(503).json({
+          message: 'AI prescription explanation service is temporarily unavailable. Your extracted text is preserved; please try again.',
+          code: 'AI_UNAVAILABLE',
+        });
+      }
       const analysis = parseResult.result;
       totalTokensUsed = parseResult.tokensUsed;
       
@@ -360,6 +401,17 @@ router.post('/:id/verify', authenticateToken, documentAiLimiter, async (req: Aut
         drugInteractions: m.drugInteractions || '',
       }));
     }
+
+    // Evaluate dosage safety without silently altering original OCR/user dosage text
+    const dosageWarnings = evaluatePrescriptionDosages(medicinesData);
+    medicinesData = medicinesData.map((m: any) => {
+      const flag = evaluateDosageSafety(m.medicineName, m.dosage);
+      if (!flag || (m.simplifiedExplanation || '').startsWith('[DOSAGE SAFETY WARNING:')) return m;
+      return {
+        ...m,
+        simplifiedExplanation: `[DOSAGE SAFETY WARNING: ${flag.reason}] ${m.simplifiedExplanation || ''}`.trim(),
+      };
+    });
 
     // Atomic transaction: lock prescription row FOR UPDATE to serialize concurrent verifications,
     // then replace analysis records, update prescription status, and record AI usage.
@@ -414,6 +466,7 @@ router.post('/:id/verify', authenticateToken, documentAiLimiter, async (req: Aut
 
     return res.json({
       ...updated,
+      dosageWarnings,
       fileUrl: buildSecureFileUrl('prescriptions', updated.id, userId),
     });
   } catch (err: any) {

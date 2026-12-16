@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { userAPI } from '@core/services/api';
+import { diagCount, diagLog } from '@core/utils/diag';
 
 export const Settings: React.FC = () => {
   const { user, logout, refreshUser } = useAuth();
@@ -50,6 +51,7 @@ export const Settings: React.FC = () => {
 
   // Load preferences from localStorage on mount
   useEffect(() => {
+    diagLog('page.settings_mount', { count: diagCount('page.settings') });
     if (user) {
       setName(user.name);
       setEmail(user.email);

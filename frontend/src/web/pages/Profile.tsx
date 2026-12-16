@@ -8,6 +8,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { GoogleLogin } from '@react-oauth/google';
 import { Capacitor } from '@capacitor/core';
 import { GoogleAuth } from '@codetrix-studio/capacitor-google-auth';
+import { diagCount, diagLog } from '@core/utils/diag';
 
 export const Profile: React.FC = () => {
   const { user, logout } = useAuth();
@@ -16,8 +17,8 @@ export const Profile: React.FC = () => {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  const [name, setName] = useState(user?.name || '');
+  const [email, setEmail] = useState(user?.email || '');
   const [savingProfile, setSavingProfile] = useState(false);
   
   const [currentPassword, setCurrentPassword] = useState('');
@@ -33,17 +34,20 @@ export const Profile: React.FC = () => {
   const [emergencyModalOpen, setEmergencyModalOpen] = useState(false);
 
   useEffect(() => {
+    diagLog('page.profile_mount', { count: diagCount('page.profile') });
     if (!user) {
       navigate('/login');
       return;
     }
     
     const fetchProfile = async () => {
+      const t0 = performance.now();
       try {
         const data = await userAPI.getProfile();
         setProfile(data);
         setName(data.name);
         setEmail(data.email);
+        diagLog('page.profile_loaded', { ms: Math.round(performance.now() - t0) });
       } catch (err) {
         toast.error('Failed to load profile');
       } finally {
@@ -151,15 +155,8 @@ export const Profile: React.FC = () => {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-[60vh]">
-        <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
-  }
-
-  if (!profile) return null;
+  const displayName = profile?.name || user?.name || 'User';
+  const displayEmail = profile?.email || user?.email || '';
 
   return (
     <div className="max-w-4xl mx-auto space-y-8 pb-16">
@@ -178,22 +175,22 @@ export const Profile: React.FC = () => {
             <div className="absolute top-0 right-0 w-32 h-32 bg-primary/10 rounded-full blur-[40px] pointer-events-none" />
             
             <div className="w-24 h-24 rounded-full bg-primary/10 mx-auto mb-4 border-4 border-white shadow-sm flex items-center justify-center text-primary text-3xl font-extrabold">
-              {profile.name.charAt(0).toUpperCase()}
+              {displayName.charAt(0).toUpperCase()}
             </div>
             
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">{profile.name}</h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 dark:text-slate-500">{profile.email}</p>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">{displayName}</h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400">{displayEmail}</p>
             
             <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700 grid grid-cols-2 gap-2 text-left">
-              <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-100 flex flex-col gap-1 items-center justify-center">
+              <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800 flex flex-col gap-1 items-center justify-center">
                 <Activity className="w-4 h-4 text-primary" />
-                <span className="text-lg font-extrabold text-slate-900 dark:text-white">{profile._count.prescriptions}</span>
-                <span className="text-[9px] text-slate-500 dark:text-slate-400 dark:text-slate-500 uppercase font-bold tracking-wider text-center leading-tight">Prescription<br/>Scans</span>
+                <span className="text-lg font-extrabold text-slate-900 dark:text-white">{profile ? profile._count.prescriptions : '—'}</span>
+                <span className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold tracking-wider text-center leading-tight">Prescription<br/>Scans</span>
               </div>
-              <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-100 flex flex-col gap-1 items-center justify-center">
+              <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800 flex flex-col gap-1 items-center justify-center">
                 <FileText className="w-4 h-4 text-primary" />
-                <span className="text-lg font-extrabold text-slate-900 dark:text-white">{profile._count.medicalReports}</span>
-                <span className="text-[9px] text-slate-500 dark:text-slate-400 dark:text-slate-500 uppercase font-bold tracking-wider text-center leading-tight">Report<br/>Analyses</span>
+                <span className="text-lg font-extrabold text-slate-900 dark:text-white">{profile ? profile._count.medicalReports : '—'}</span>
+                <span className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold tracking-wider text-center leading-tight">Report<br/>Analyses</span>
               </div>
             </div>
           </div>
@@ -206,7 +203,7 @@ export const Profile: React.FC = () => {
                 <Calendar className="w-4 h-4 text-slate-400 dark:text-slate-500" />
                 <div>
                   <span className="block text-[10px] text-slate-500 dark:text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider">Member Since</span>
-                  <span className="text-slate-900 dark:text-white font-medium">{new Date(profile.createdAt).toLocaleDateString()}</span>
+                  <span className="text-slate-900 dark:text-white font-medium">{profile ? new Date(profile.createdAt).toLocaleDateString() : 'Loading...'}</span>
                 </div>
               </div>
               
@@ -214,7 +211,7 @@ export const Profile: React.FC = () => {
                 <Shield className="w-4 h-4 text-slate-400 dark:text-slate-500" />
                 <div>
                   <span className="block text-[10px] text-slate-500 dark:text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider">Account Role</span>
-                  <span className="text-slate-900 dark:text-white font-medium">{profile.role}</span>
+                  <span className="text-slate-900 dark:text-white font-medium">{profile?.role || user?.role || 'USER'}</span>
                 </div>
               </div>
               
@@ -222,7 +219,7 @@ export const Profile: React.FC = () => {
                 <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500" />
                 <div>
                   <span className="block text-[10px] text-slate-500 dark:text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider">Authentication</span>
-                  <span className="text-slate-900 dark:text-white font-medium">{profile.authProvider === 'GOOGLE' ? 'Google Sign-In' : 'Email/Password'}</span>
+                  <span className="text-slate-900 dark:text-white font-medium">{(profile?.authProvider || user?.authProvider) === 'GOOGLE' ? 'Google Sign-In' : 'Email/Password'}</span>
                 </div>
               </div>
             </div>
@@ -281,7 +278,7 @@ export const Profile: React.FC = () => {
             </form>
           </div>
 
-          {profile.authProvider !== 'GOOGLE' && (
+          {(profile?.authProvider || user?.authProvider) !== 'GOOGLE' && (
             <div className="glass-panel rounded-3xl p-6 border border-slate-200 dark:border-slate-700">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider mb-6 flex items-center gap-2">
                 <Key className="w-4 h-4 text-primary" />

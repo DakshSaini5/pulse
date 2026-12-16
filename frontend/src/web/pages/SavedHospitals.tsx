@@ -5,8 +5,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@core/context/AuthContext';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
-import { getInitialLocation } from '@core/utils/geolocation';
+import { useUserLocation } from '@core/context/LocationContext';
 import { getHospitalLocality } from '@core/utils/utils';
+import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating } from '@core/utils/hospitalLinks';
 
 export const SavedHospitals: React.FC = () => {
   const { user } = useAuth();
@@ -26,8 +27,9 @@ export const SavedHospitals: React.FC = () => {
     { name: 'Women Helpline', phone: '1091', desc: 'Dedicated civil security and protection response.' }
   ];
 
-  const [lat, setLat] = useState<number | undefined>(undefined);
-  const [lng, setLng] = useState<number | undefined>(undefined);
+  const { latitude: ctxLat, longitude: ctxLng, locationStatus } = useUserLocation();
+  const lat = locationStatus === 'granted' ? ctxLat : undefined;
+  const lng = locationStatus === 'granted' ? ctxLng : undefined;
 
   const fetchSaved = async (userLat?: number, userLng?: number) => {
     if (!user) {
@@ -56,33 +58,9 @@ export const SavedHospitals: React.FC = () => {
   };
 
   useEffect(() => {
-    const loadLocation = () => {
-      getInitialLocation()
-        .then((res) => {
-          setLat(res.latitude);
-          setLng(res.longitude);
-          fetchSaved(res.latitude, res.longitude);
-        })
-        .catch(err => {
-          console.warn('Geolocation failed:', err);
-          fetchSaved();
-        });
-    };
-
-    loadLocation();
-
-    if (navigator.permissions && navigator.permissions.query) {
-      navigator.permissions.query({ name: 'geolocation' })
-        .then((status) => {
-          status.onchange = () => {
-            if (status.state === 'granted') {
-              loadLocation();
-            }
-          };
-        })
-        .catch(err => console.log('Permissions API query not supported:', err));
-    }
-  }, []);
+    if (locationStatus === 'checking') return;
+    fetchSaved(lat, lng);
+  }, [lat, lng, locationStatus]);
 
   return (
     <div className="space-y-8 pb-16 text-left">
@@ -192,14 +170,29 @@ export const SavedHospitals: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-4 text-xs font-semibold">
-                    <span className="flex items-center gap-1 text-warning bg-warning/5 border border-warning/10 px-2.5 py-0.5 rounded-xl">
-                      <Star className="w-4 h-4 fill-warning text-warning" />
-                      {hosp.rating.toFixed(1)}
-                    </span>
+                    {hasGenuinePulseRating(hosp) ? (
+                      <span className="flex items-center gap-1 text-warning bg-warning/5 border border-warning/10 px-2.5 py-0.5 rounded-xl">
+                        <Star className="w-4 h-4 fill-warning text-warning" />
+                        {hosp.rating.toFixed(1)}
+                      </span>
+                    ) : (
+                      <a
+                        href={buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'reviews and rating')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'reviews and rating'));
+                        }}
+                        className="text-[#1A3BAA] dark:text-blue-400 hover:underline"
+                      >
+                        Search rating on Google
+                      </a>
+                    )}
 
                     {hosp.emergencyAvailable && (
                       <span className="text-[10px] bg-danger/15 border border-danger/25 text-danger px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider">
-                        24/7 ER Room
+                        {hosp.emergencyVerified ? '24/7 ER Room' : 'Emergency (Unverified)'}
                       </span>
                     )}
 
@@ -235,7 +228,22 @@ export const SavedHospitals: React.FC = () => {
                 </div>
 
                 <div className="flex justify-between items-center pt-4 border-t border-slate-200 dark:border-slate-700 mt-4 text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">
-                  <span>Working: {hosp.workingHours}</span>
+                  {hosp.workingHours ? (
+                    <span>Working: {hosp.workingHours}</span>
+                  ) : (
+                    <a
+                      href={buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'opening hours')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'opening hours'));
+                      }}
+                      className="text-[#1A3BAA] dark:text-blue-400 hover:underline normal-case text-xs"
+                    >
+                      Check hours on Google
+                    </a>
+                  )}
                   <span className="text-primary font-extrabold flex items-center gap-0.5 hover:underline">
                     Directions
                     <ArrowRight className="w-3.5 h-3.5" />

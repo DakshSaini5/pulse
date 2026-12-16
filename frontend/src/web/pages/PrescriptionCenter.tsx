@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import imageCompression from 'browser-image-compression';
 import { prescriptionAPI, Prescription } from '@core/services/api';
+import { evaluatePrescriptionDosages } from '@core/utils/dosageSafety';
 import {
   ClipboardList, UploadCloud, FileText, CheckCircle2,
   AlertTriangle, Plus, Trash2, ArrowRight, ShieldCheck,
@@ -177,7 +178,10 @@ export const PrescriptionCenter: React.FC = () => {
       toast.error('Please agree to processing before uploading your prescription.');
       return;
     }
-    if (selectedFiles.length === 0) return;
+    if (selectedFiles.length === 0) {
+      toast.error('Please select a prescription image or PDF first.');
+      return;
+    }
 
     setUploading(true);
     try {
@@ -190,10 +194,13 @@ export const PrescriptionCenter: React.FC = () => {
             const options = {
               maxSizeMB: 1,
               maxWidthOrHeight: 1200,
-              useWebWorker: true,
+              useWebWorker: false,
             };
             const compressedBlob = await imageCompression(file, options);
-            file = new File([compressedBlob], file.name, { type: compressedBlob.type, lastModified: Date.now() });
+            file = new File([compressedBlob], file.name, {
+              type: compressedBlob.type || file.type || 'image/jpeg',
+              lastModified: Date.now(),
+            });
           } catch (compressErr) {
             console.error('Image compression failed, using original file', compressErr);
           }
@@ -210,9 +217,9 @@ export const PrescriptionCenter: React.FC = () => {
       }
       setSelectedFiles([]);
       toast.success('Prescription uploaded and scanned successfully.');
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      toast.error('OCR extraction failed. Please try a clearer photo or a higher-quality PDF.');
+      toast.error(err?.response?.data?.message || 'OCR extraction failed. Please try a clearer photo or a higher-quality PDF.');
     } finally {
       setUploading(false);
     }
@@ -226,7 +233,15 @@ export const PrescriptionCenter: React.FC = () => {
     setMedicineFields(prev => prev.filter((_, i) => i !== idx));
   };
 
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [confirmFlaggedDosage, setConfirmFlaggedDosage] = useState(false);
+
+  const dosageSafetyFlags = evaluatePrescriptionDosages(medicineFields);
+  const hasHighRiskDosage = dosageSafetyFlags.some(f => f.severity === 'HIGH');
+
   const handleFieldChange = (idx: number, key: 'name' | 'dosage' | 'instructions', val: string) => {
+    setConfirmFlaggedDosage(false);
+    setVerifyError(null);
     setMedicineFields(prev => {
       const copy = [...prev];
       copy[idx][key] = val;
@@ -235,6 +250,11 @@ export const PrescriptionCenter: React.FC = () => {
   };
 
   const initiateVerifySubmit = () => {
+    if (verifying) return;
+    if (hasHighRiskDosage && !confirmFlaggedDosage) {
+      toast.error('Please review and acknowledge the flagged dosage warning before running analysis.');
+      return;
+    }
     if (!hasAcknowledgedAi) {
       setShowAiModal(true);
     } else {
@@ -249,16 +269,18 @@ export const PrescriptionCenter: React.FC = () => {
   };
 
   const handleVerifySubmit = async () => {
-    if (!activePrescription) return;
+    if (!activePrescription || verifying) return;
     if (activePrescription.id === 'sample-prescription') {
       toast.success('Sample prescription updated in preview.');
       return;
     }
     setVerifying(true);
+    setVerifyError(null);
     try {
       const payload = {
         rawText,
         medicines: medicineFields,
+        confirmFlaggedDosage,
       };
       const res = await prescriptionAPI.verify(activePrescription.id, payload);
       setPrescriptions(prev => prev.map(p => p.id === res.id ? res : p));
@@ -266,7 +288,9 @@ export const PrescriptionCenter: React.FC = () => {
       toast.success('Analysis updated.');
     } catch (err: any) {
       console.error(err);
-      toast.error(err.response?.data?.message || 'AI engine failed to parse the prescription. Please try again.');
+      const msg = err.response?.data?.message || 'AI analysis timed out or failed. Your original prescription text is preserved—please retry.';
+      setVerifyError(msg);
+      toast.error(msg);
     } finally {
       setVerifying(false);
     }
@@ -608,6 +632,44 @@ export const PrescriptionCenter: React.FC = () => {
                       </div>
                     </div>
                   </div>
+
+                  {dosageSafetyFlags.length > 0 && (
+                    <div className="p-3.5 rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 text-xs space-y-2">
+                      <p className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                        Dosage Safety Check — Confirm Before Relying on AI Output
+                      </p>
+                      <ul className="list-disc pl-4 space-y-1">
+                        {dosageSafetyFlags.map((f, i) => (
+                          <li key={i}>{f.reason}</li>
+                        ))}
+                      </ul>
+                      {hasHighRiskDosage && (
+                        <label className="flex items-start gap-2 pt-1 cursor-pointer font-semibold">
+                          <input
+                            type="checkbox"
+                            checked={confirmFlaggedDosage}
+                            onChange={(e) => setConfirmFlaggedDosage(e.target.checked)}
+                            className="mt-0.5 rounded border-amber-400 text-[#1A3BAA]"
+                          />
+                          <span>I understand this dosage may be an OCR or entry error and will confirm with a doctor or pharmacist.</span>
+                        </label>
+                      )}
+                    </div>
+                  )}
+
+                  {verifyError && (
+                    <div className="p-3 rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-xs flex items-center justify-between gap-3">
+                      <span>{verifyError}</span>
+                      <button
+                        type="button"
+                        onClick={handleVerifySubmit}
+                        className="font-bold underline shrink-0"
+                      >
+                        Retry analysis
+                      </button>
+                    </div>
+                  )}
 
                   <div className="pt-4 border-t border-[#E5E7EB] dark:border-slate-800 flex justify-end">
                     <button

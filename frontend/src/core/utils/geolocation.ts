@@ -52,10 +52,10 @@ export const getCityNameFromCoords = async (lat: number, lng: number): Promise<s
     const response = await api.get(`/api/geocoding/reverse-geocode`, {
       params: { lat, lng }
     });
-    return response.data.city || 'Current City';
+    return response.data.city || 'Current Location';
   } catch (error: any) {
-    console.error('Reverse geocoding failed:', error);
-    return `Err: ${error.message || 'Geocoding Failed'}`;
+    console.warn('Reverse geocoding failed:', error?.message || 'Unknown error');
+    return 'Current Location';
   }
 };
 

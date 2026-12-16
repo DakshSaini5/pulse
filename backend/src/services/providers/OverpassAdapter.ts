@@ -75,12 +75,12 @@ export class OverpassAdapter implements IHospitalProvider {
         results.push({
           externalId: `osm-${el.type}-${el.id}`,
           name: name,
-          address: `${el.tags['addr:street'] || ''} ${el.tags['addr:city'] || ''}`.trim() || 'Location via OSM',
+          address: `${el.tags['addr:street'] || ''} ${el.tags['addr:city'] || ''}`.trim(),
           latitude: elLat,
           longitude: elLng,
           phone,
           website,
-          rating: 4.0, // Default rating for OSM items
+          rating: 0, // Do not fabricate 4.0 rating for OSM entries
           types: isHospital ? ['hospital'] : ['clinic'],
           specialties: Array.from(specialties)
         });

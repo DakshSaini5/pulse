@@ -162,25 +162,25 @@ async function seedCityFromOSM(cityName: string, bbox: string, specialtiesMap: M
         if (!lat || !lon) return null;
         
         const isHospital = node.tags.amenity === 'hospital';
-        const isGovt = /government|govt|municipal|aiims|civil hospital|esic|railway hospital|district hospital|charitable/i.test(node.tags.name);
-        
         let address = '';
         if (node.tags['addr:street']) address += node.tags['addr:street'] + ', ';
         if (node.tags['addr:city']) address += node.tags['addr:city'];
-        if (!address) address = `${cityName} Area`;
-        
+
+        // Strictly prevent fabricating ratings, 24x7 hours, emergency flags, or random scores
+        const isEmergencyExplicit = node.tags.emergency === 'yes';
+
         return {
           externalId: `osm-${node.type || 'node'}-${node.id}`,
           name: node.tags.name,
           address,
           latitude: lat,
           longitude: lon,
-          rating: parseFloat((Math.random() * (4.8 - 3.5) + 3.5).toFixed(1)),
+          rating: 0,
           phone: node.tags['contact:phone'] || node.tags.phone || null,
           website: node.tags['contact:website'] || node.tags.website || null,
-          workingHours: isHospital ? 'Open 24 Hours' : (node.tags.opening_hours || '09:00 AM - 09:00 PM'),
-          emergencyAvailable: isHospital || node.tags.emergency === 'yes',
-          recommendationScore: isGovt ? 75 : Math.floor(Math.random() * (95 - 70 + 1) + 70),
+          workingHours: node.tags.opening_hours || '',
+          emergencyAvailable: isEmergencyExplicit,
+          recommendationScore: 0,
           specialties: inferSpecialties(node.tags.name, isHospital, node.tags['healthcare:speciality']),
         };
       })

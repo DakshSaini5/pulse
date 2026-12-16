@@ -19,6 +19,7 @@ export const Register: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [step, setStep] = useState<'INPUT' | 'OTP'>('INPUT');
   const [code, setCode] = useState('');
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -46,20 +47,21 @@ export const Register: React.FC = () => {
 
   const handleNativeGoogleLogin = async () => {
     try {
-      setLoading(true);
+      setGoogleLoading(true);
+      setError(null);
       const user = await GoogleAuth.signIn();
       await googleLogin(user.authentication.idToken);
       navigate('/');
     } catch (err: any) {
       setError(err.message || 'Native Google Sign-Up failed.');
     } finally {
-      setLoading(false);
+      setGoogleLoading(false);
     }
   };
 
   const handleGoogleSuccess = async (credentialResponse: any) => {
     if (!credentialResponse.credential) return;
-    setLoading(true);
+    setGoogleLoading(true);
     setError(null);
     try {
       await googleLogin(credentialResponse.credential);
@@ -67,7 +69,7 @@ export const Register: React.FC = () => {
     } catch (err: any) {
       setError(err.response?.data?.message || 'Google Sign-Up failed.');
     } finally {
-      setLoading(false);
+      setGoogleLoading(false);
     }
   };
 
@@ -178,7 +180,7 @@ export const Register: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleNativeGoogleLogin}
-                  disabled={loading}
+                  disabled={googleLoading || loading}
                   className="w-full flex items-center justify-center gap-3 py-3 px-4 border border-pulseBorder dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors font-medium text-sm text-slate-700 dark:text-slate-200 disabled:opacity-50"
                 >
                   <svg className="w-5 h-5" viewBox="0 0 24 24">

@@ -1,10 +1,9 @@
 import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } from '@google/generative-ai';
 
 export const CANDIDATE_MODELS = [
-  'gemini-1.5-flash',
+  'gemini-flash-latest',
   'gemini-2.0-flash',
-  'gemini-1.5-pro',
-  'gemini-flash-latest'
+  'gemini-2.5-flash'
 ];
 
 export let cachedActiveModel: string | null = null;
@@ -55,9 +54,11 @@ export async function generateContentWithFallback(
   promptOrParts: any,
   generationConfig: any = {},
   systemInstruction?: any,
-  timeoutMs: number = 30000
+  timeoutMs: number = 12000
 ) {
   let lastError: any = null;
+  const totalBudgetMs = 25000;
+  const startTime = Date.now();
   
   // Try the cached model first if available
   const preferredModels = cachedActiveModel 
@@ -72,6 +73,9 @@ export async function generateContentWithFallback(
   ];
 
   for (const modelName of preferredModels) {
+    const remainingBudget = totalBudgetMs - (Date.now() - startTime);
+    if (remainingBudget <= 1000) break;
+    const perModelTimeout = Math.min(timeoutMs, remainingBudget);
     const controller = new AbortController();
     let timeoutHandle: NodeJS.Timeout | undefined;
 

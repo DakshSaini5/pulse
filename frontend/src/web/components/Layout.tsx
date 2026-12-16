@@ -15,7 +15,7 @@ import { isNativeApp } from '@core/utils/platform';
 import MobileBottomNav from './MobileBottomNav';
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, logout } = useAuth();
+  const { user, loading, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -101,7 +101,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   </Link>
                 </>
               )}
-            </nav>
+          </nav>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -195,7 +195,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   )}
                 </div>
               </>
-            ) : (
+            ) : isNativeApp && loading ? null : (
               <div className="flex items-center gap-1.5 sm:gap-3">
                 <Link
                   to="/login"
@@ -290,7 +290,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   Log out
                 </button>
               </>
-            ) : (
+            ) : isNativeApp && loading ? null : (
               <div className="pt-3 border-t border-[#E5E7EB] dark:border-slate-800 flex flex-col gap-2">
                 <Link
                   to="/login"
@@ -308,6 +308,21 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 </Link>
               </div>
             )}
+            {isNativeApp && (
+              <div className="pt-3 mt-2 border-t border-[#E5E7EB] dark:border-slate-800">
+                <p className="px-4 pb-1.5 text-xs font-semibold uppercase tracking-wider text-[#4B5563] dark:text-slate-400">
+                  Support &amp; Legal
+                </p>
+                <div className="grid grid-cols-2 gap-1 px-2">
+                  <Link to="/about" onClick={() => setMobileMenuOpen(false)} className="px-2 py-2 rounded-lg text-xs font-medium text-[#4B5563] dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800">About Pulse</Link>
+                  <Link to="/faq" onClick={() => setMobileMenuOpen(false)} className="px-2 py-2 rounded-lg text-xs font-medium text-[#4B5563] dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800">FAQs</Link>
+                  <Link to="/contact" onClick={() => setMobileMenuOpen(false)} className="px-2 py-2 rounded-lg text-xs font-medium text-[#4B5563] dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800">Contact &amp; Support</Link>
+                  <Link to="/privacy" onClick={() => setMobileMenuOpen(false)} className="px-2 py-2 rounded-lg text-xs font-medium text-[#4B5563] dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800">Privacy Policy</Link>
+                  <Link to="/terms" onClick={() => setMobileMenuOpen(false)} className="px-2 py-2 rounded-lg text-xs font-medium text-[#4B5563] dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800">Terms of Use</Link>
+                  <Link to="/disclaimer" onClick={() => setMobileMenuOpen(false)} className="px-2 py-2 rounded-lg text-xs font-medium text-[#4B5563] dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800">Medical Disclaimer</Link>
+                </div>
+              </div>
+            )}
           </nav>
         </div>
       )}
@@ -317,8 +332,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         {children}
       </main>
 
-      {/* Full Footer on every page */}
-      <Footer />
+      {/* Full Footer on website only (hidden in installed Capacitor Android app) */}
+      {!isNativeApp && <Footer />}
 
       {/* Mobile Bottom Tab Bar (below 768px) */}
       <MobileBottomNav />

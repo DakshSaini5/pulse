@@ -62,15 +62,15 @@ async function main() {
       const created = await prisma.hospital.create({
         data: {
           name: h.name || 'Unknown Hospital',
-          address: h.address || 'Delhi Area',
-          latitude: h.latitude || 28.6139,
-          longitude: h.longitude || 77.2090,
-          rating: h.rating || 4.0,
+          address: h.address || '',
+          latitude: h.latitude,
+          longitude: h.longitude,
+          rating: 0,
           phone: h.phone || null,
           website: h.website || null,
-          workingHours: h.workingHours || 'Open 24 Hours',
-          emergencyAvailable: h.emergencyAvailable !== undefined ? h.emergencyAvailable : true,
-          recommendationScore: Math.floor(Math.random() * (99 - 85 + 1) + 85),
+          workingHours: h.workingHours || '',
+          emergencyAvailable: h.emergencyAvailable === true,
+          recommendationScore: 0,
         },
       });
 
@@ -82,7 +82,7 @@ async function main() {
               specialtyId: specialtiesMap.get(specName),
               departments: `${specName} Department`,
               averageCost: h.averageCost || 0.0,
-              opdTimings: h.opdTimings || '09:00 AM - 05:00 PM (Mon - Sat)',
+              opdTimings: h.opdTimings || '',
             },
           });
         }
@@ -216,13 +216,12 @@ async function main() {
           address: address,
           latitude: lat,
           longitude: lon,
-          // Retaining exact randomized rating logic as requested
-          rating: parseFloat((Math.random() * (4.8 - 3.5) + 3.5).toFixed(1)),
+          rating: 0,
           phone: phone,
           website: website,
           workingHours: workingHours,
           emergencyAvailable: isEmergency,
-          recommendationScore: Math.floor(Math.random() * (85 - 60 + 1) + 60),
+          recommendationScore: 0,
         });
 
         // Link specialties with ethical timing and consult fee rules

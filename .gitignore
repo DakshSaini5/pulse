@@ -57,3 +57,22 @@ firebase-service-account.json
 backend/data/
 *.pbf
 
+# Local investigation, audit & verification reports
+docs/investigations/
+PULSE_*.md
+ANDROID_LAUNCH_PLAN.md
+
+# Android build artifacts & local IDE device state
+*.apk
+*.aab
+frontend/android/.idea/*.xml
+!frontend/android/.idea/.gitignore
+
+# Local database dumps, diagnostic logs & screen recordings
+*.dump
+dump_*.sql
+backup_*.sql
+*.log
+*.mp4
+*.mov
+

@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const prisma = new PrismaClient();
-const DRY_RUN = false; // Set to false ONLY after verifying logs
+const DRY_RUN = !process.argv.includes('--execute'); // Safe by default; pass --execute to apply merges
 
 // Haversine distance in meters
 function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -147,10 +147,29 @@ async function main() {
         }
       }
 
-      // 3. Reassign HospitalReview
-      await prisma.hospitalReview.updateMany({
-        where: { hospitalId: sourceId },
-        data: { hospitalId: targetId }
+      // 3. Reassign HospitalReview (safely deduplicate per user & recalculate rating)
+      const sourceReviews = await prisma.hospitalReview.findMany({ where: { hospitalId: sourceId } });
+      for (const rev of sourceReviews) {
+        const existingTargetReview = await prisma.hospitalReview.findFirst({
+          where: { hospitalId: targetId, userId: rev.userId },
+        });
+        if (existingTargetReview) {
+          await prisma.hospitalReview.delete({ where: { id: rev.id } });
+        } else {
+          await prisma.hospitalReview.update({
+            where: { id: rev.id },
+            data: { hospitalId: targetId },
+          });
+        }
+      }
+      const reviewAgg = await prisma.hospitalReview.aggregate({
+        where: { hospitalId: targetId },
+        _avg: { rating: true },
+        _count: { id: true },
+      });
+      await prisma.hospital.update({
+        where: { id: targetId },
+        data: { rating: reviewAgg._count.id > 0 && reviewAgg._avg.rating !== null ? Number(reviewAgg._avg.rating.toFixed(2)) : 0 },
       });
 
       // 4. Reassign Recommendation

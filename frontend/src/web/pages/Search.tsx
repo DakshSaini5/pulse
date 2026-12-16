@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@core/context/AuthContext';
 import { formatIndianPhoneNumber, getDialerHref } from '@core/utils/phoneFormatter';
+import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating, isGenericAddress } from '@core/utils/hospitalLinks';
 import toast from 'react-hot-toast';
 import { useUserLocation } from '@core/context/LocationContext';
 import LocationModal from '../components/LocationModal';
@@ -39,8 +40,30 @@ export const Search: React.FC = () => {
   const [sortBy, setSortBy] = useState(searchParams.get('sort') || 'distance');
 
   // Use global user location hook
-  const { latitude: lat, longitude: lng, label: cityName, locationStatus, requestGPSLocation } = useUserLocation();
+  const {
+    latitude: lat,
+    longitude: lng,
+    label: cityName,
+    source: locationSource,
+    locationStatus,
+    acquisitionStatus,
+    hasUsableLocation,
+    searchCoords,
+    isRefreshing,
+    requestGPSLocation,
+  } = useUserLocation();
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
+  const [debouncedRadius, setDebouncedRadius] = useState(radius);
+  const searchRequestIdRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const [resultOrigin, setResultOrigin] = useState<{ label: string; source: 'gps' | 'manual' | 'default' } | null>(null);
+
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      setDebouncedRadius(radius);
+    }, 300);
+    return () => clearTimeout(handler);
+  }, [radius]);
 
   // Bottom sheet height states: 'collapsed' (80px), 'half' (320px), 'expanded' (85vh)
   const [sheetHeight, setSheetHeight] = useState<number>(320);
@@ -165,11 +188,42 @@ export const Search: React.FC = () => {
     return () => clearTimeout(delayDebounceFn);
   }, [query, lat, lng, cityName]);
 
-  const fetchHospitals = async (searchVal = debouncedQuery) => {
-    if (lat === null || lng === null) return;
+  const fetchHospitals = async (searchVal = debouncedQuery, radiusVal = debouncedRadius) => {
+    if (!hasUsableLocation || !searchCoords) {
+      if (locationStatus !== 'checking') {
+        setHospitals([]);
+        setResultOrigin(null);
+        setLoading(false);
+      }
+      return;
+    }
+
+    const reqId = ++searchRequestIdRef.current;
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
+    const capturedOrigin = {
+      label: cityName || 'Current Location',
+      source: locationSource,
+    };
+
     setLoading(true);
     try {
-      const data = await hospitalAPI.search(searchVal, specialty, radius, lat, lng, cityName);
+      const data = await hospitalAPI.search(
+        searchVal,
+        specialty,
+        radiusVal,
+        searchCoords.latitude,
+        searchCoords.longitude,
+        cityName,
+        controller.signal,
+        60
+      );
+      if (reqId !== searchRequestIdRef.current) return;
+
       // Client-side emergency filter if checked
       let filtered = emergencyOnly ? data.filter(h => h.emergencyAvailable) : data;
       
@@ -184,6 +238,7 @@ export const Search: React.FC = () => {
       }
       
       setHospitals(filtered);
+      setResultOrigin(capturedOrigin);
       
       // Auto highlight first search match if available
       if (filtered.length > 0) {
@@ -191,17 +246,22 @@ export const Search: React.FC = () => {
       } else {
         setSelectedHospitalId(undefined);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'CanceledError' || err?.name === 'AbortError' || err?.code === 'ERR_CANCELED') {
+        return;
+      }
       console.error('Failed fetching hospitals:', err);
     } finally {
-      setLoading(false);
+      if (reqId === searchRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   const fetchSaved = async () => {
-    if (!user || lat === null || lng === null) return;
+    if (!user || !hasUsableLocation || !searchCoords) return;
     try {
-      const saved = await hospitalAPI.getSaved(lat, lng);
+      const saved = await hospitalAPI.getSaved(searchCoords.latitude, searchCoords.longitude);
       setSavedIds(saved.map(h => h.id));
     } catch (err) {
       console.error(err);
@@ -210,9 +270,15 @@ export const Search: React.FC = () => {
 
   // Run initial and updated searches
   useEffect(() => {
-    fetchHospitals(debouncedQuery);
+    if (!hasUsableLocation && locationStatus === 'checking') return;
+    fetchHospitals(debouncedQuery, debouncedRadius);
     fetchSaved();
-  }, [specialty, radius, emergencyOnly, sortBy, lat, lng, debouncedQuery]);
+    return () => {
+      if (searchAbortRef.current) {
+        searchAbortRef.current.abort();
+      }
+    };
+  }, [specialty, debouncedRadius, emergencyOnly, sortBy, searchCoords?.latitude, searchCoords?.longitude, debouncedQuery, locationStatus, hasUsableLocation]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -324,7 +390,17 @@ export const Search: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-[#4B5563] dark:text-slate-400 bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 p-3 rounded-xl">
         <div className="flex items-center gap-2">
           <MapPin className="w-4 h-4 text-[#1A3BAA] shrink-0" />
-          <span>Showing hospitals in <strong className="text-[#121414] dark:text-white">{cityName || 'Bengaluru'}</strong>. Use my location for closer results.</span>
+          <span>
+            {!hasUsableLocation && (locationStatus === 'checking' || acquisitionStatus === 'acquiring') ? (
+              'Detecting your location...'
+            ) : hasUsableLocation && locationSource === 'gps' ? (
+              <>Showing hospitals near your current location (<strong className="text-[#121414] dark:text-white">{cityName || 'Current Location'}</strong>){isRefreshing ? ' — refreshing...' : '.'}</>
+            ) : hasUsableLocation && locationSource === 'manual' ? (
+              <>Showing hospitals in <strong className="text-[#121414] dark:text-white">{cityName || 'Selected City'}</strong>.</>
+            ) : (
+              'Location needed to find nearby hospitals. Use your location or choose a city.'
+            )}
+          </span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
@@ -578,7 +654,7 @@ export const Search: React.FC = () => {
               }`}
             >
               <List className="w-4 h-4" />
-              <span>List ({hospitals.length})</span>
+              <span>{loading ? 'List (...)' : `List (${hospitals.length})`}</span>
             </button>
             <button
               type="button"
@@ -678,7 +754,22 @@ export const Search: React.FC = () => {
                             <h3 className="font-bold text-slate-900 dark:text-white text-base leading-snug">{getHospitalDisplayName(hosp.name, hosp.address)}</h3>
                             <p className="text-sm text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-1 leading-normal">
                               <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
-                              <span>{getHospitalLocality(hosp.address) || hosp.address}</span>
+                              {!isGenericAddress(hosp.address) ? (
+                                <span>{getHospitalLocality(hosp.address) || hosp.address}</span>
+                              ) : (
+                                <a
+                                  href={buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'address and location')}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'address and location'));
+                                  }}
+                                  className="text-[#1A3BAA] dark:text-blue-400 hover:underline font-medium"
+                                >
+                                  Search address on Google
+                                </a>
+                              )}
                             </p>
                             {hosp.phone ? (
                               <div className="mt-2 space-y-0.5">
@@ -697,10 +788,14 @@ export const Search: React.FC = () => {
                                 <p className="text-sm text-slate-600 dark:text-slate-400 flex items-center gap-1.5 leading-normal">
                                   <Phone className="w-4 h-4 text-slate-400" />
                                   <a 
-                                    href={`https://www.google.com/search?q=phone+number+for+${encodeURIComponent(hosp.name)}+${encodeURIComponent(hosp.address)}`} 
+                                    href={buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'phone number')}
                                     target="_blank" 
                                     rel="noopener noreferrer"
-                                    className="text-[#1A3BAA] hover:underline transition-colors font-semibold flex items-center gap-1"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'phone number'));
+                                    }}
+                                    className="text-[#1A3BAA] dark:text-blue-400 hover:underline transition-colors font-semibold flex items-center gap-1"
                                   >
                                     <span>Search phone number on Google</span>
                                     <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -752,24 +847,42 @@ export const Search: React.FC = () => {
                         </div>
 
                         <div className="flex items-center gap-3 text-sm font-medium flex-wrap pt-1">
-                          {hosp.rating > 0 && hosp.reviewCount !== 0 ? (
+                          {hasGenuinePulseRating(hosp) ? (
                             <span className="flex items-center gap-1 text-[#B45309] font-semibold">
                               <Star className="w-4 h-4 fill-[#B45309] text-[#B45309]" />
-                              <span>Google rating {hosp.rating.toFixed(1)}{hosp.reviewCount ? ` (${hosp.reviewCount} reviews)` : ''}</span>
+                              <span>Pulse rating {hosp.rating.toFixed(1)} ({hosp.reviewCount} reviews)</span>
                             </span>
-                          ) : null}
+                          ) : (
+                            <a
+                              href={buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'reviews and rating')}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'reviews and rating'));
+                              }}
+                              className="flex items-center gap-1 text-[#1A3BAA] dark:text-blue-400 hover:underline font-medium"
+                            >
+                              <Star className="w-3.5 h-3.5 text-slate-400" />
+                              <span>Search rating on Google</span>
+                            </a>
+                          )}
 
                           {hosp.emergencyAvailable && (
-                            <span className="h-7 px-2.5 rounded text-sm font-medium bg-emerald-50 text-[#12805C] border border-[#12805C]/30 flex items-center">
-                              24×7 emergency
+                            <span className={`h-7 px-2.5 rounded text-sm font-medium flex items-center border ${
+                              hosp.emergencyVerified
+                                ? 'bg-emerald-50 text-[#12805C] border-[#12805C]/30'
+                                : 'bg-amber-50 text-amber-800 border-amber-300/60 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-700/50'
+                            }`}>
+                              {hosp.emergencyVerified ? '24×7 emergency' : 'Emergency reported (unverified)'}
                             </span>
                           )}
 
-                          {hosp.distance ? (
-                            <span className="h-7 px-2.5 rounded bg-[#EEF2FC] text-[#1A3BAA] border border-[#1A3BAA]/20 font-medium flex items-center whitespace-nowrap">
-                              {locationStatus === 'granted'
+                          {typeof hosp.distance === 'number' ? (
+                            <span className="h-7 px-2.5 rounded bg-[#EEF2FC] dark:bg-blue-950/50 text-[#1A3BAA] dark:text-blue-300 border border-[#1A3BAA]/20 dark:border-blue-800/60 font-medium flex items-center whitespace-nowrap">
+                              {resultOrigin?.source === 'gps'
                                 ? `${hosp.distance.toFixed(1)} km from you`
-                                : `${hosp.distance.toFixed(1)} km from ${cityName || 'city'} centre`}
+                                : `${hosp.distance.toFixed(1)} km from ${resultOrigin?.label || cityName || 'city'} centre`}
                             </span>
                           ) : null}
                         </div>
@@ -813,7 +926,18 @@ export const Search: React.FC = () => {
                             Open: {hosp.workingHours}
                           </span>
                         ) : (
-                          <span />
+                          <a
+                            href={buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'opening hours')}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(hosp.name, hosp.address, 'opening hours'));
+                            }}
+                            className="text-sm text-[#1A3BAA] dark:text-blue-400 hover:underline font-medium"
+                          >
+                            Check opening hours on Google
+                          </a>
                         )}
                         
                         <div className="flex items-center gap-4">
@@ -821,8 +945,11 @@ export const Search: React.FC = () => {
                             href={`https://www.google.com/maps/search/?api=1&query=${hosp.latitude},${hosp.longitude}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="text-sm text-[#1A3BAA] hover:underline font-semibold flex items-center gap-1.5"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleExternalLinkClick(e, `https://www.google.com/maps/search/?api=1&query=${hosp.latitude},${hosp.longitude}`);
+                            }}
+                            className="text-sm text-[#1A3BAA] dark:text-blue-400 hover:underline font-semibold flex items-center gap-1.5"
                           >
                             <Navigation className="w-4 h-4 text-[#1A3BAA] shrink-0" />
                             <span>Start navigation</span>
@@ -846,9 +973,9 @@ export const Search: React.FC = () => {
               {!loading && hospitals.length > 0 && (
                 <div className="mt-4 p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-2xl flex flex-col gap-3">
                   <div>
-                    <strong className="text-sm font-semibold text-slate-900 dark:text-white block mb-1">Ratings disclaimer</strong>
+                    <strong className="text-sm font-semibold text-slate-900 dark:text-white block mb-1">Ratings & data disclaimer</strong>
                     <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Ratings shown are sourced from Google Reviews (public data). Pulse is not responsible for the accuracy of this information.
+                      Ratings shown reflect verified Pulse user reviews where available. Facility data is sourced from OpenStreetMap (© OpenStreetMap contributors) and public records.
                     </p>
                   </div>
                   <div className="border-t border-slate-200 dark:border-slate-700 pt-3">
@@ -871,6 +998,7 @@ export const Search: React.FC = () => {
                   latitude: h.latitude,
                   longitude: h.longitude,
                   rating: h.rating,
+                  reviewCount: h.reviewCount,
                   recommendationScore: h.recommendationScore
                 }))}
                 selectedHospitalId={selectedHospitalId}

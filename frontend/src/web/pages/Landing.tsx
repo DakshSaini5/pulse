@@ -12,7 +12,7 @@ import {
   Map, Play, Sparkles, Heart, Activity as ActivityIcon,
   ShieldAlert, AlertTriangle, Stethoscope, Syringe,
   TestTube, Bone, Brain, Eye, Baby, MapPin, HeartPulse,
-  BookOpen, ArrowLeftRight, ClipboardList
+  BookOpen, ArrowLeftRight, ClipboardList, Loader2
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Capacitor } from '@capacitor/core';
@@ -30,7 +30,7 @@ const toTitleCase = (str: string): string => {
 };
 
 export const Landing: React.FC = () => {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
   const navigate = useNavigate();
   const [contacts, setContacts] = useState<EmergencyContact[]>([]);
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
@@ -42,7 +42,7 @@ export const Landing: React.FC = () => {
   const isKeyboardActive = useKeyboardActive();
 
   // Global user location hook
-  const { latitude: lat, longitude: lng, label: cityName, locationStatus, requestGPSLocation } = useUserLocation();
+  const { latitude: lat, longitude: lng, label: cityName, locationStatus, hasUsableLocation, isRefreshing, requestGPSLocation } = useUserLocation();
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
 
   // Autocomplete Dropdown State
@@ -302,14 +302,14 @@ export const Landing: React.FC = () => {
                 Hi, {toTitleCase(user.name)}
               </h1>
               <div className="text-sm text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1.5">
-                {locationStatus === 'granted' && cityName ? (
+                {hasUsableLocation ? (
                   <span className="flex items-center flex-wrap gap-1">
                     <MapPin className="w-4 h-4 text-primary shrink-0" />
-                    <span>Showing care services in <strong className="text-slate-800 dark:text-white">{cityName}</strong></span>
+                    <span>Showing care services in <strong className="text-slate-800 dark:text-white">{cityName || 'Current Location'}</strong></span>
+                    {isRefreshing && <Loader2 className="w-3.5 h-3.5 animate-spin text-primary ml-1" />}
                     <button
                       type="button"
                       onClick={() => {
-                        console.log("[Landing] Change Location clicked, setting modal open to true");
                         setIsLocationModalOpen(true);
                       }}
                       className="text-sm bg-primary/10 hover:bg-primary/20 text-primary px-2.5 py-0.5 rounded-lg ml-2 font-semibold transition-all border border-primary/20 cursor-pointer relative z-50"
@@ -318,10 +318,10 @@ export const Landing: React.FC = () => {
                     </button>
                   </span>
                 ) : locationStatus === 'checking' ? (
-                  <>
-                    <Activity className="w-4 h-4 text-primary animate-spin shrink-0" />
-                    <span>Acquiring your location coordinates...</span>
-                  </>
+                  <span className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
+                    <Loader2 className="w-4 h-4 text-primary animate-spin shrink-0" />
+                    <span>Detecting your location...</span>
+                  </span>
                 ) : (
                   <span>Welcome back to Pulse. Monitor, analyze, and explore your care.</span>
                 )}
@@ -347,15 +347,42 @@ export const Landing: React.FC = () => {
           </div>
 
           {/* Dynamic Location-Based Care Discovery Rendering */}
-          {locationStatus === 'checking' ? (
-            <div className="flex flex-col items-center justify-center py-20 space-y-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm">
-              <Activity className="w-10 h-10 text-primary animate-spin" />
-              <p className="text-sm font-semibold text-slate-500 dark:text-slate-400">
-                Locating you to find nearby healthcare services...
-              </p>
+          {!hasUsableLocation && locationStatus !== 'checking' && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-sm">
+              <div className="flex items-center gap-3 text-left">
+                <div className="w-10 h-10 bg-red-500/10 text-red-500 rounded-full flex items-center justify-center shrink-0">
+                  <MapPin className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">Location Needed</h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Enable location or choose a city to discover nearby hospitals.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2.5 w-full sm:w-auto shrink-0">
+                <button
+                  onClick={async () => {
+                    const success = await requestGPSLocation(true);
+                    if (!success) {
+                      toast.error("GPS access failed. Please select your location manually.");
+                    }
+                  }}
+                  className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-xl transition-all"
+                >
+                  Use Live GPS
+                </button>
+                <button
+                  onClick={() => setIsLocationModalOpen(true)}
+                  className="px-4 py-2.5 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl transition-all shadow-sm"
+                >
+                  Enter Location Manually
+                </button>
+              </div>
             </div>
-          ) : locationStatus === 'granted' ? (
-            <>
+          )}
+
+          <>
               {/* Global Search Bar with AutoComplete Dropdown - NO GLOW */}
               <div className="search-container relative w-full">
                 <form onSubmit={handleSearchSubmit} className="relative flex items-center bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-2xl p-1.5 sm:p-2 shadow-sm">
@@ -556,39 +583,7 @@ export const Landing: React.FC = () => {
                   })}
                 </div>
               </div>
-            </>
-          ) : (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 text-center max-w-xl mx-auto my-8 space-y-6 shadow-xl shadow-slate-100 dark:shadow-black/20">
-              <div className="w-16 h-16 bg-red-500/10 text-red-500 rounded-full flex items-center justify-center mx-auto animate-pulse">
-                <MapPin className="w-8 h-8" />
-              </div>
-              <div className="space-y-2">
-                <h3 className="text-xl font-extrabold text-slate-900 dark:text-white">Location Needed</h3>
-                <p className="text-sm text-slate-600 dark:text-slate-400">
-                  Please enable location services or enter your address manually to discover nearby healthcare facilities.
-                </p>
-              </div>
-              <div className="pt-2 flex flex-col sm:flex-row gap-3 justify-center items-center">
-                <button
-                  onClick={async () => {
-                    const success = await requestGPSLocation();
-                    if (!success) {
-                      toast.error("GPS access failed. Please select your location manually.");
-                    }
-                  }}
-                  className="w-full sm:w-auto px-6 py-3 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-xl transition-all"
-                >
-                  Use Live GPS
-                </button>
-                <button
-                  onClick={() => setIsLocationModalOpen(true)}
-                  className="w-full sm:w-auto px-6 py-3 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl transition-all shadow-md shadow-primary/20"
-                >
-                  Enter Location Manually
-                </button>
-              </div>
-            </div>
-          )}
+          </>
 
           {/* --- MOBILE NATIVE SECTIONS --- */}
           {isNativeApp && (
@@ -670,6 +665,17 @@ export const Landing: React.FC = () => {
           onClose={() => setIsLocationModalOpen(false)}
         />
       </>
+    );
+  }
+
+  // ==========================================
+  // SESSION HYDRATION GUARD (Android APK only)
+  // ==========================================
+  if (isNativeApp && loading) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center bg-transparent">
+        <div className="w-10 h-10 rounded-full border-4 border-slate-200 dark:border-slate-800 border-t-primary animate-spin" />
+      </div>
     );
   }
 

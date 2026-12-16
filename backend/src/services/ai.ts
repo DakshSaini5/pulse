@@ -411,7 +411,7 @@ const simulateMedicalReport = (rawText: string, reportType: string) => {
 // Public Gemini integration methods
 // ----------------------------------------------------
 
-export const parsePrescriptionWithGemini = async (rawText: string): Promise<{ result: { medicines: any[] }; tokensUsed: number }> => {
+export const parsePrescriptionWithGemini = async (rawText: string): Promise<{ result: { medicines: any[] }; tokensUsed: number; aiError?: boolean }> => {
   const genAI = getGenAI();
   const fallback = validatePrescriptionAnalysis(simulatePrescription(rawText)) || {
     medicines: [
@@ -428,7 +428,7 @@ export const parsePrescriptionWithGemini = async (rawText: string): Promise<{ re
 
   if (!genAI || isCircuitOpen()) {
     if (isCircuitOpen()) console.warn('[Circuit Breaker] Gemini circuit open — using simulator.');
-    return { result: fallback, tokensUsed: 0 };
+    return { result: fallback, tokensUsed: 0, aiError: isCircuitOpen() };
   }
 
   try {
@@ -491,14 +491,14 @@ CRITICAL SAFETY RULES:
     if (!validated) {
       console.warn('[AI] Gemini returned unparseable or invalid response for prescription. Using simulator.');
       recordFailure();
-      return { result: fallback, tokensUsed: tokenUsage.totalTokens };
+      return { result: fallback, tokensUsed: tokenUsage.totalTokens, aiError: true };
     }
     
-    return { result: validated, tokensUsed: tokenUsage.totalTokens };
+    return { result: validated, tokensUsed: tokenUsage.totalTokens, aiError: false };
   } catch (err) {
     console.error('Gemini API call failed. Using simulator fallback.', err instanceof Error ? err.message : 'Unknown error');
     recordFailure();
-    return { result: fallback, tokensUsed: 0 };
+    return { result: fallback, tokensUsed: 0, aiError: true };
   }
 };
 
@@ -516,6 +516,7 @@ export const enrichMedicinesWithGemini = async (medicines: Array<{ name: string;
         drugInteractions: 'Consult your doctor or check with your pharmacy for compatibility.'
       })),
       tokensUsed: 0,
+      aiError: isCircuitOpen(),
     };
   }
 
@@ -587,10 +588,11 @@ CRITICAL SAFETY RULES:
           drugInteractions: 'Verify compatibility with other active medications.'
         })),
         tokensUsed: tokenUsage.totalTokens,
+        aiError: true,
       };
     }
     
-    return { medicines: validated.medicines, tokensUsed: tokenUsage.totalTokens };
+    return { medicines: validated.medicines, tokensUsed: tokenUsage.totalTokens, aiError: false };
   } catch (err) {
     console.error('Gemini drug enrichment failed. Falling back to default descriptions.', err instanceof Error ? err.message : 'Unknown error');
     recordFailure();
@@ -605,6 +607,7 @@ CRITICAL SAFETY RULES:
         drugInteractions: 'Verify compatibility with other active medications.'
       })),
       tokensUsed: 0,
+      aiError: true,
     };
   }
 };

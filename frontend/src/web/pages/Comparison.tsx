@@ -1,12 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams, Link, useNavigate } from 'react-router-dom';
 import { hospitalAPI, Hospital } from '@core/services/api';
-import { getInitialLocation } from '@core/utils/geolocation';
+import { useUserLocation } from '@core/context/LocationContext';
+import LocationModal from '../components/LocationModal';
 import { 
   ArrowLeft, Star, Clock, AlertCircle, ShieldCheck, 
   MapPin, Phone, Globe, Layers, Plus, Check, ArrowRight
 } from 'lucide-react';
 import { getHospitalDisplayName, getHospitalLocality } from '@core/utils/utils';
+import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating } from '@core/utils/hospitalLinks';
 import toast from 'react-hot-toast';
 
 export const Comparison: React.FC = () => {
@@ -16,8 +18,22 @@ export const Comparison: React.FC = () => {
   const [nearbyHospitals, setNearbyHospitals] = useState<Hospital[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [lat, setLat] = useState<number | undefined>(undefined);
-  const [lng, setLng] = useState<number | undefined>(undefined);
+  const {
+    latitude: lat,
+    longitude: lng,
+    label: cityName,
+    source: locationSource,
+    locationStatus,
+    acquisitionStatus,
+    hasUsableLocation,
+    searchCoords,
+    requestGPSLocation,
+  } = useUserLocation();
+  const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
+  const compareRequestIdRef = useRef(0);
+  const compareAbortRef = useRef<AbortController | null>(null);
+  const [resultCityLabel, setResultCityLabel] = useState<string>('');
+  const [fetchError, setFetchError] = useState<string | null>(null);
 
   useEffect(() => {
     document.title = 'Compare hospitals | Pulse';
@@ -28,42 +44,64 @@ export const Comparison: React.FC = () => {
   const idsStr = searchParams.get('ids') || '';
   const currentIds = idsStr ? idsStr.split(',').filter(Boolean) : [];
 
-  // Fetch comparison data or fallback list
+  // Fetch comparison data and location-aware nearby hospitals
   useEffect(() => {
+    if (!hasUsableLocation && locationStatus === 'checking') return;
+
+    const reqId = ++compareRequestIdRef.current;
+    if (compareAbortRef.current) {
+      compareAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    compareAbortRef.current = controller;
+
+    const queryLat = hasUsableLocation && searchCoords ? searchCoords.latitude : undefined;
+    const queryLng = hasUsableLocation && searchCoords ? searchCoords.longitude : undefined;
+    const capturedLabel = cityName || '';
+
     const loadHospitals = async () => {
       setLoading(true);
+      setFetchError(null);
       try {
         if (currentIds.length > 0) {
-          const data = await hospitalAPI.compare(currentIds, lat, lng);
+          const data = await hospitalAPI.compare(currentIds, queryLat, queryLng, controller.signal);
+          if (reqId !== compareRequestIdRef.current) return;
           setHospitals(data);
         } else {
           setHospitals([]);
         }
 
-        // Always fetch a selection of hospitals for the "Add to compare" list
-        const nearby = await hospitalAPI.search('', '', 25, lat || 12.9716, lng || 77.5946);
-        setNearbyHospitals(nearby);
-      } catch (err) {
+        // Fetch nearby hospitals only when authoritative location is resolved
+        if (hasUsableLocation && queryLat !== undefined && queryLng !== undefined) {
+          const nearby = await hospitalAPI.search('', '', 25, queryLat, queryLng, capturedLabel, controller.signal, 20);
+          if (reqId !== compareRequestIdRef.current) return;
+          setNearbyHospitals(nearby);
+          setResultCityLabel(capturedLabel);
+        } else {
+          setNearbyHospitals([]);
+          setResultCityLabel('');
+        }
+      } catch (err: any) {
+        if (err?.name === 'CanceledError' || err?.name === 'AbortError' || err?.code === 'ERR_CANCELED') {
+          return;
+        }
+        if (reqId === compareRequestIdRef.current) {
+          setFetchError('Unable to load nearby hospitals. Please try again.');
+        }
         console.error('Error fetching hospitals for comparison:', err);
       } finally {
-        setLoading(false);
+        if (reqId === compareRequestIdRef.current) {
+          setLoading(false);
+        }
       }
     };
 
     loadHospitals();
-  }, [idsStr, lat, lng]);
 
-  // Geolocation
-  useEffect(() => {
-    getInitialLocation()
-      .then((res) => {
-        setLat(res.latitude);
-        setLng(res.longitude);
-      })
-      .catch((err) => {
-        console.warn('Geolocation fallback to Bengaluru:', err);
-      });
-  }, []);
+    return () => {
+      controller.abort();
+    };
+  }, [idsStr, searchCoords?.latitude, searchCoords?.longitude, cityName, locationStatus, hasUsableLocation]);
 
   const handleToggleCompare = (id: string) => {
     let newIds = [...currentIds];
@@ -152,10 +190,22 @@ export const Comparison: React.FC = () => {
                 </td>
                 {hospitals.map((h) => (
                   <td key={h.id} className="p-4 sm:p-5">
-                    <div className="flex items-center gap-1 font-bold text-[#B45309]">
-                      <Star className="w-4 h-4 fill-[#B45309] text-[#B45309]" />
-                      <span>{h.rating.toFixed(1)} / 5.0</span>
-                    </div>
+                    {hasGenuinePulseRating(h) ? (
+                      <div className="flex items-center gap-1 font-bold text-[#B45309]">
+                        <Star className="w-4 h-4 fill-[#B45309] text-[#B45309]" />
+                        <span>{h.rating.toFixed(1)} / 5.0 ({h.reviewCount})</span>
+                      </div>
+                    ) : (
+                      <a
+                        href={buildHospitalGoogleSearchUrl(h.name, h.address, 'reviews and rating')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(h.name, h.address, 'reviews and rating'))}
+                        className="text-xs font-semibold text-[#1A3BAA] dark:text-blue-400 hover:underline"
+                      >
+                        Search rating on Google
+                      </a>
+                    )}
                   </td>
                 ))}
               </tr>
@@ -168,11 +218,15 @@ export const Comparison: React.FC = () => {
                 {hospitals.map((h) => (
                   <td key={h.id} className="p-4 sm:p-5">
                     {h.emergencyAvailable ? (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-semibold bg-emerald-50 text-[#12805C] border border-[#12805C]/30">
-                        Available
+                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded text-xs font-semibold border ${
+                        h.emergencyVerified
+                          ? 'bg-emerald-50 text-[#12805C] border-[#12805C]/30'
+                          : 'bg-amber-50 text-amber-800 border-amber-300/60 dark:bg-amber-950/30 dark:text-amber-300'
+                      }`}>
+                        {h.emergencyVerified ? 'Confirmed 24×7' : 'Reported (unverified)'}
                       </span>
                     ) : (
-                      <span className="text-xs text-[#4B5563]">
+                      <span className="text-xs text-[#4B5563] dark:text-slate-400">
                         Not listed
                       </span>
                     )}
@@ -187,7 +241,7 @@ export const Comparison: React.FC = () => {
                 </td>
                 {hospitals.map((h) => (
                   <td key={h.id} className="p-4 sm:p-5 font-medium">
-                    {h.distance ? `${h.distance.toFixed(1)} km` : 'Contact for location'}
+                    {typeof h.distance === 'number' ? `${h.distance.toFixed(1)} km` : 'Distance unavailable'}
                   </td>
                 ))}
               </tr>
@@ -201,7 +255,19 @@ export const Comparison: React.FC = () => {
                   <td key={h.id} className="p-4 sm:p-5">
                     <div className="flex items-center gap-1.5 text-xs sm:text-sm text-[#4B5563] dark:text-slate-300">
                       <Clock className="w-4 h-4 text-[#1A3BAA] shrink-0" />
-                      <span>{h.workingHours || 'Mon-Sun: 24 Hours'}</span>
+                      {h.workingHours ? (
+                        <span>{h.workingHours}</span>
+                      ) : (
+                        <a
+                          href={buildHospitalGoogleSearchUrl(h.name, h.address, 'opening hours')}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => handleExternalLinkClick(e, buildHospitalGoogleSearchUrl(h.name, h.address, 'opening hours'))}
+                          className="text-[#1A3BAA] dark:text-blue-400 hover:underline font-medium"
+                        >
+                          Check hours on Google
+                        </a>
+                      )}
                     </div>
                   </td>
                 ))}
@@ -279,15 +345,44 @@ export const Comparison: React.FC = () => {
 
       {/* "Add to compare" section from nearby hospitals */}
       <div className="space-y-4 pt-4">
-        <div className="border-b border-[#E5E7EB] dark:border-slate-800 pb-3">
-          <h2 className="text-xl font-bold text-[#121414] dark:text-white">
-            {hospitals.length === 0 ? 'Pick hospitals to compare' : 'Add another hospital to compare'}
-          </h2>
-          <p className="text-sm text-[#4B5563] dark:text-slate-400 mt-1">
-            {hospitals.length === 0
-              ? 'Click "Add to compare" on any hospital below to see side-by-side details.'
-              : `You have selected ${hospitals.length} of 3 hospitals.`}
-          </p>
+        <div className="border-b border-[#E5E7EB] dark:border-slate-800 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-xl font-bold text-[#121414] dark:text-white">
+              {hospitals.length === 0 ? 'Pick hospitals to compare' : 'Add another hospital to compare'}
+            </h2>
+            <p className="text-sm text-[#4B5563] dark:text-slate-400 mt-1">
+              {!hasUsableLocation && (locationStatus === 'checking' || acquisitionStatus === 'acquiring') ? (
+                'Detecting your location...'
+              ) : !hasUsableLocation ? (
+                'Set your location to discover nearby hospitals to compare.'
+              ) : fetchError ? (
+                fetchError
+              ) : hospitals.length === 0 ? (
+                `Click "Add to compare" on any hospital near ${resultCityLabel || cityName || 'your location'} to see side-by-side details.`
+              ) : (
+                `You have selected ${hospitals.length} of 3 hospitals.`
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await requestGPSLocation();
+                if (!ok) toast.error('Could not access GPS. Please select your city manually.');
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[#EEF2FC] text-[#1A3BAA] text-xs font-semibold hover:bg-[#1A3BAA] hover:text-white transition-colors"
+            >
+              Use my location
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsLocationModalOpen(true)}
+              className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-slate-700 text-xs font-medium text-[#121414] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+            >
+              Change city
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -321,7 +416,7 @@ export const Comparison: React.FC = () => {
 
                 <div className="pt-4 mt-2 border-t border-[#E5E7EB] dark:border-slate-800 flex items-center justify-between">
                   <span className="text-xs font-medium text-[#4B5563]">
-                    {hosp.distance ? `${hosp.distance.toFixed(1)} km away` : 'Bengaluru'}
+                    {hosp.distance ? `${hosp.distance.toFixed(1)} km away` : (resultCityLabel || cityName || '')}
                   </span>
                   <button
                     type="button"
@@ -355,6 +450,11 @@ export const Comparison: React.FC = () => {
       <div className="p-4 bg-[#F5F7FA] dark:bg-slate-800/40 border border-[#E5E7EB] dark:border-slate-800 rounded-xl text-xs sm:text-sm text-[#4B5563] dark:text-slate-400 leading-[1.5]">
         <strong>Note:</strong> Hospital information is gathered from public registrations and verified directories. Operating schedules may change without notice. Please call the hospital directly to confirm doctor availability before visiting.
       </div>
+
+      <LocationModal
+        isOpen={isLocationModalOpen}
+        onClose={() => setIsLocationModalOpen(false)}
+      />
     </div>
   );
 };
