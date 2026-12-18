@@ -3,7 +3,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getLocalizedAddress } from '../utils/locationHandler';
 import { formatIndianPhoneNumber } from '../utils/phoneFormatter';
+import { assertNotProductionDatabase } from '../utils/safeDbGuard';
 
+assertNotProductionDatabase('seed-verified.ts');
 const prisma = new PrismaClient();
 const verifiedPath = path.join(__dirname, '../data/verified-hospitals.json');
 

@@ -228,8 +228,7 @@ describe('API Service & Frontend Storage Security (Batch 4)', () => {
     mockPrefRemove.mockResolvedValue(undefined);
     mockPrefSet.mockClear();
 
-    const session = await authAPI.bootstrapSession();
-    expect(session).toBeNull();
+    await expect(authAPI.bootstrapSession()).rejects.toThrow('Secure storage is temporarily unavailable.');
     expect(mockPrefSet).not.toHaveBeenCalled();
     expect(localStorage.getItem('pulse_refresh_token')).toBeNull();
 

@@ -1,6 +1,8 @@
 import { PrismaClient } from '@prisma/client';
-import { classifyHospital, isMultispecialityCandidate } from '../services/hospitalIntegrity';
+import { classifyHospital, ENT_WORD_BOUNDARY_RE, isMultispecialityCandidate } from '../services/hospitalIntegrity';
+import { assertNotProductionDatabase } from '../utils/safeDbGuard';
 
+assertNotProductionDatabase('enrich-hospital-specialties.ts');
 const prisma = new PrismaClient();
 
 const CORE_SPECIALTIES = [
@@ -26,12 +28,19 @@ function inferSpecialtiesForHospital(name: string, isEmergency: boolean): string
   const specs = new Set<string>();
   const lower = name.toLowerCase();
 
-  // Always include primary care
-  specs.add('General Medicine');
-  if (isEmergency) specs.add('Emergency Medicine');
-
   const classification = classifyHospital(name);
   const isGeneralOrMultiFacility = isMultispecialityCandidate(name, classification);
+
+  // Never add General Medicine unconditionally — only for general/multispecialty/clinic/hospital evidence
+  if (
+    isGeneralOrMultiFacility ||
+    classification === 'GENERAL_CLINIC' ||
+    classification === 'NURSING_HOME' ||
+    /\b(general\s+medicine|internal\s+medicine|physician|general\s+hospital)\b/i.test(lower)
+  ) {
+    specs.add('General Medicine');
+  }
+  if (isEmergency && isGeneralOrMultiFacility) specs.add('Emergency Medicine');
 
   if (isGeneralOrMultiFacility) {
     specs.add('Cardiology');
@@ -55,19 +64,20 @@ function inferSpecialtiesForHospital(name: string, isEmergency: boolean): string
   if (lower.includes('child') || lower.includes('pediatric') || lower.includes('paedia') || lower.includes('pedia') || lower.includes('baby') || lower.includes('infant') || lower.includes('neonatal')) {
     specs.add('Pediatrics');
   }
-  if (lower.includes('women') || lower.includes('maternity') || lower.includes('gynae') || lower.includes('gyneco') || lower.includes('obstet') || lower.includes('mother') || lower.includes('fertility')) {
+  if (/\b(women|maternity|gynae\w*|gyneco\w*|obstet\w*|mother|fertility|ivf|infertility)\b/i.test(lower)) {
     specs.add('Gynecology');
   }
-  if (lower.includes('eye') || lower.includes('vision') || lower.includes('ophthal') || lower.includes('drishti') || lower.includes('netra') || lower.includes('optician') || lower.includes('cataract') || lower.includes('lasik')) {
+  if (/\b(eye|vision|ophthal\w*|drishti|netra\w*|optician|cataract|lasik|retina)\b/i.test(lower)) {
     specs.add('Eye Care');
   }
-  if (lower.includes('dental') || lower.includes('dentist') || lower.includes('tooth') || lower.includes('teeth') || lower.includes('smile') || lower.includes('oral') || lower.includes('orthodont')) {
+  if (/\b(dental|dentist|tooth|teeth|smile|oral|orthodont\w*)\b/i.test(lower)) {
     specs.add('Dental');
   }
-  if (lower.includes('skin') || lower.includes('derma')) {
+  if (/\b(skin|derma\w*)\b/i.test(lower)) {
     specs.add('Dermatology');
   }
-  if (lower.includes('ent') || lower.includes('ear') || lower.includes('nose') || lower.includes('throat')) {
+  // Word-boundary ENT matching only (never match cENTre/dENTal/treatmENT)
+  if (ENT_WORD_BOUNDARY_RE.test(lower)) {
     specs.add('ENT');
   }
   if (lower.includes('neuro') || lower.includes('brain')) {

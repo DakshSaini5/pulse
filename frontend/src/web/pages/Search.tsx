@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams, useNavigationType } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { hospitalAPI, Hospital } from '@core/services/api';
 import { Map } from '../components/Map';
 import { 
@@ -10,6 +11,8 @@ import {
 import { useAuth } from '@core/context/AuthContext';
 import { formatIndianPhoneNumber, getDialerHref } from '@core/utils/phoneFormatter';
 import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating, isGenericAddress } from '@core/utils/hospitalLinks';
+import { getConsultationFeePresentation, getDistancePresentation } from '@core/utils/hospitalPresentation';
+import EmergencyBadge from '../components/EmergencyBadge';
 import toast from 'react-hot-toast';
 import { useUserLocation } from '@core/context/LocationContext';
 import LocationModal from '../components/LocationModal';
@@ -19,7 +22,9 @@ import { getHospitalDisplayName, getHospitalLocality } from '@core/utils/utils';
 
 export const Search: React.FC = () => {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const navType = useNavigationType();
   const [searchParams] = useSearchParams();
 
   useEffect(() => {
@@ -54,8 +59,6 @@ export const Search: React.FC = () => {
   } = useUserLocation();
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [debouncedRadius, setDebouncedRadius] = useState(radius);
-  const searchRequestIdRef = useRef(0);
-  const searchAbortRef = useRef<AbortController | null>(null);
   const [resultOrigin, setResultOrigin] = useState<{ label: string; source: 'gps' | 'manual' | 'default' } | null>(null);
 
   useEffect(() => {
@@ -107,10 +110,9 @@ export const Search: React.FC = () => {
   const [showDropdown, setShowDropdown] = useState(false);
   const [searchingAutocomplete, setSearchingAutocomplete] = useState(false);
 
-  const [hospitals, setHospitals] = useState<Hospital[]>([]);
-  const [loading, setLoading] = useState(true);
   const [selectedHospitalId, setSelectedHospitalId] = useState<string | undefined>(undefined);
   const [savedIds, setSavedIds] = useState<string[]>([]);
+  const scrollRestoredRef = useRef(false);
   
   // Hospital comparison tracking state
   const [compareIds, setCompareIds] = useState<string[]>([]);
@@ -176,7 +178,7 @@ export const Search: React.FC = () => {
       setAutocompleteResults({ hospitals: [], specialties: [] }); // clear stale results
       setShowDropdown(true); // show spinner immediately, no flash of "no match"
       try {
-        const data = await hospitalAPI.autocomplete(query, lat, lng, cityName);
+        const data = await hospitalAPI.autocomplete(query, lat ?? undefined, lng ?? undefined, cityName);
         setAutocompleteResults(data);
       } catch (err) {
         console.error('Error fetching autocomplete:', err);
@@ -188,101 +190,138 @@ export const Search: React.FC = () => {
     return () => clearTimeout(delayDebounceFn);
   }, [query, lat, lng, cityName]);
 
-  const fetchHospitals = async (searchVal = debouncedQuery, radiusVal = debouncedRadius) => {
-    if (!hasUsableLocation || !searchCoords) {
-      if (locationStatus !== 'checking') {
-        setHospitals([]);
-        setResultOrigin(null);
-        setLoading(false);
-      }
-      return;
-    }
+  const latKey = searchCoords ? searchCoords.latitude.toFixed(3) : null;
+  const lngKey = searchCoords ? searchCoords.longitude.toFixed(3) : null;
+  const scrollKey = latKey && lngKey
+    ? `pulse_search_scroll:${debouncedQuery}|${specialty}|${debouncedRadius}|${emergencyOnly}|${sortBy}|${latKey}|${lngKey}`
+    : null;
 
-    const reqId = ++searchRequestIdRef.current;
-    if (searchAbortRef.current) {
-      searchAbortRef.current.abort();
-    }
-    const controller = new AbortController();
-    searchAbortRef.current = controller;
-
-    const capturedOrigin = {
-      label: cityName || 'Current Location',
-      source: locationSource,
-    };
-
-    setLoading(true);
-    try {
+  const searchQuery = useQuery({
+    queryKey: [
+      'hospitals',
+      'search',
+      { q: debouncedQuery, specialty, radius: debouncedRadius, emergencyOnly, sortBy, latKey, lngKey, city: cityName || '' },
+    ],
+    enabled: Boolean(hasUsableLocation && searchCoords && latKey && lngKey),
+    staleTime: 60_000,
+    queryFn: async ({ signal }) => {
+      if (!searchCoords) return { hospitals: [] as Hospital[], fallback: [] as Hospital[], origin: null as { label: string; source: 'gps' | 'manual' | 'default' } | null };
+      const capturedOrigin = {
+        label: cityName || 'Current Location',
+        source: locationSource,
+      };
       const data = await hospitalAPI.search(
-        searchVal,
+        debouncedQuery,
         specialty,
-        radiusVal,
+        debouncedRadius,
         searchCoords.latitude,
         searchCoords.longitude,
         cityName,
-        controller.signal,
-        60
+        signal,
+        60,
+        emergencyOnly
+          ? { emergency: true, confirmedEmergency: true, sort: sortBy }
+          : { sort: sortBy }
       );
-      if (reqId !== searchRequestIdRef.current) return;
 
-      // Client-side emergency filter if checked
-      let filtered = emergencyOnly ? data.filter(h => h.emergencyAvailable) : data;
-      
-      // Sort
+      // Strict verified-only emergency filtering; never mix unverified facilities into verified 24x7 results
+      let filtered = emergencyOnly
+        ? data.filter(h => h.emergencyStatus === 'VERIFIED_24X7' || h.emergencyVerified === true)
+        : data;
+
       if (sortBy === 'rating') {
-        filtered = filtered.sort((a, b) => b.rating - a.rating);
+        filtered = [...filtered].sort((a, b) => b.rating - a.rating);
       } else if (sortBy === 'distance') {
-        filtered = filtered.sort((a, b) => (a.distance || 0) - (b.distance || 0));
+        filtered = [...filtered].sort((a, b) => (a.distance || 0) - (b.distance || 0));
       } else {
-        // match
-        filtered = filtered.sort((a, b) => b.recommendationScore - a.recommendationScore);
+        filtered = [...filtered].sort((a, b) => b.recommendationScore - a.recommendationScore);
       }
-      
-      setHospitals(filtered);
-      setResultOrigin(capturedOrigin);
-      
-      // Auto highlight first search match if available
-      if (filtered.length > 0) {
-        setSelectedHospitalId(filtered[0].id);
-      } else {
-        setSelectedHospitalId(undefined);
-      }
-    } catch (err: any) {
-      if (err?.name === 'CanceledError' || err?.name === 'AbortError' || err?.code === 'ERR_CANCELED') {
-        return;
-      }
-      console.error('Failed fetching hospitals:', err);
-    } finally {
-      if (reqId === searchRequestIdRef.current) {
-        setLoading(false);
-      }
-    }
-  };
 
-  const fetchSaved = async () => {
-    if (!user || !hasUsableLocation || !searchCoords) return;
-    try {
+      let fallback: Hospital[] = [];
+      if (emergencyOnly && filtered.length === 0) {
+        const reported = await hospitalAPI.search(
+          debouncedQuery,
+          specialty,
+          debouncedRadius,
+          searchCoords.latitude,
+          searchCoords.longitude,
+          cityName,
+          signal,
+          20,
+          { emergency: true, confirmedEmergency: false, sort: 'distance' }
+        ).catch(() => []);
+        fallback = reported.filter(h => h.emergencyAvailable);
+      }
+
+      return { hospitals: filtered, fallback, origin: capturedOrigin };
+    },
+  });
+
+  const savedQuery = useQuery({
+    queryKey: ['account', user?.id, 'savedIds', { latKey, lngKey }],
+    enabled: Boolean(user && hasUsableLocation && searchCoords && latKey && lngKey),
+    staleTime: 60_000,
+    queryFn: async () => {
+      if (!searchCoords) return [] as string[];
       const saved = await hospitalAPI.getSaved(searchCoords.latitude, searchCoords.longitude);
-      setSavedIds(saved.map(h => h.id));
-    } catch (err) {
-      console.error(err);
-    }
-  };
+      return saved.map(h => h.id);
+    },
+  });
 
-  // Run initial and updated searches
+  const hospitals = hasUsableLocation && searchCoords ? (searchQuery.data?.hospitals ?? []) : [];
+  const unverifiedEmergencyFallback = hasUsableLocation && searchCoords ? (searchQuery.data?.fallback ?? []) : [];
+  const loading = Boolean(
+    (!hasUsableLocation && locationStatus === 'checking') ||
+    (hasUsableLocation && searchCoords && (searchQuery.isLoading || (searchQuery.isFetching && !searchQuery.data)))
+  );
+
   useEffect(() => {
-    if (!hasUsableLocation && locationStatus === 'checking') return;
-    fetchHospitals(debouncedQuery, debouncedRadius);
-    fetchSaved();
-    return () => {
-      if (searchAbortRef.current) {
-        searchAbortRef.current.abort();
-      }
+    if (!hasUsableLocation || !searchCoords) {
+      if (locationStatus !== 'checking') setResultOrigin(null);
+      return;
+    }
+    if (!searchQuery.data) return;
+    setResultOrigin(searchQuery.data.origin);
+    setSelectedHospitalId(searchQuery.data.hospitals.length > 0 ? searchQuery.data.hospitals[0].id : undefined);
+
+    if (navType === 'POP' && !scrollRestoredRef.current && scrollKey) {
+      scrollRestoredRef.current = true;
+      try {
+        const savedY = Number(sessionStorage.getItem(scrollKey));
+        if (Number.isFinite(savedY) && savedY > 0) {
+          requestAnimationFrame(() => window.scrollTo(0, savedY));
+        }
+      } catch {}
+    }
+  }, [hasUsableLocation, searchCoords, locationStatus, searchQuery.data, navType, scrollKey]);
+
+  useEffect(() => {
+    if (savedQuery.data) {
+      setSavedIds(savedQuery.data);
+    } else if (!user) {
+      setSavedIds([]);
+    }
+  }, [savedQuery.data, user]);
+
+  // Persist scroll position continuously so returning from Hospital Details restores exact context
+  useEffect(() => {
+    if (!scrollKey) return;
+    const onScroll = () => {
+      try {
+        sessionStorage.setItem(scrollKey, String(window.scrollY));
+      } catch {}
     };
-  }, [specialty, debouncedRadius, emergencyOnly, sortBy, searchCoords?.latitude, searchCoords?.longitude, debouncedQuery, locationStatus, hasUsableLocation]);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [scrollKey]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    fetchHospitals(debouncedQuery);
+    if (query !== debouncedQuery) {
+      setDebouncedQuery(query);
+    } else if (hasUsableLocation && searchCoords) {
+      searchQuery.refetch();
+    }
   };
 
   const handleToggleSave = async (id: string, e: React.MouseEvent) => {
@@ -318,6 +357,8 @@ export const Search: React.FC = () => {
       } else {
         await hospitalAPI.save(id);
       }
+      queryClient.invalidateQueries({ queryKey: ['account', user.id, 'savedHospitals'] });
+      queryClient.invalidateQueries({ queryKey: ['account', user.id, 'dashboardSummary'] });
     } catch (err) {
       console.error(err);
       toast.error(isCurrentlySaved ? 'Failed to unsave' : 'Failed to save');
@@ -475,14 +516,14 @@ export const Search: React.FC = () => {
                                 if (spec.isTest) {
                                   const cleanTestName = spec.name.split(' (')[0];
                                   setQuery(cleanTestName);
+                                  setDebouncedQuery(cleanTestName);
                                   if (spec.specialty) setSpecialty(spec.specialty);
                                   setShowDropdown(false);
-                                  fetchHospitals(cleanTestName);
                                 } else {
                                   setSpecialty(spec.name);
                                   setQuery('');
+                                  setDebouncedQuery('');
                                   setShowDropdown(false);
-                                  fetchHospitals('');
                                 }
                               }}
                               className="px-2.5 py-2 rounded-lg text-sm hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer flex items-center justify-between group transition-colors"
@@ -598,8 +639,8 @@ export const Search: React.FC = () => {
               type="button"
               onClick={() => {
                 setQuery('Blood Test');
+                setDebouncedQuery('Blood Test');
                 setSpecialty('General Medicine');
-                fetchHospitals('Blood Test');
               }}
               className={`h-9 px-3.5 rounded-full text-sm font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                 query.toLowerCase().includes('blood')
@@ -613,8 +654,8 @@ export const Search: React.FC = () => {
               type="button"
               onClick={() => {
                 setQuery('Sugar Test');
+                setDebouncedQuery('Sugar Test');
                 setSpecialty('General Medicine');
-                fetchHospitals('Sugar Test');
               }}
               className={`h-9 px-3.5 rounded-full text-sm font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                 query.toLowerCase().includes('sugar')
@@ -705,6 +746,70 @@ export const Search: React.FC = () => {
                       <div className="w-[30%] h-3 bg-slate-200 dark:bg-slate-700 rounded" />
                     </div>
                   ))}
+                </div>
+              ) : hospitals.length === 0 && emergencyOnly ? (
+                <div className="space-y-4">
+                  <div className="rounded-2xl p-6 border border-red-200 dark:border-red-900/40 bg-red-50/70 dark:bg-red-950/20 text-center space-y-4">
+                    <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-900/40 flex items-center justify-center mx-auto text-[#C62828] dark:text-red-400">
+                      <AlertCircle className="w-6 h-6" />
+                    </div>
+                    <div className="space-y-1.5 max-w-md mx-auto">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white leading-normal">
+                        No Pulse-verified 24×7 emergency hospitals confirmed within {radius} km yet.
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-normal">
+                        In a life-threatening emergency, call emergency services immediately. You can also expand your search radius or call an unverified nearby facility below to confirm.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      <a href="tel:112" className="px-4 py-2 bg-[#C62828] hover:bg-red-700 text-white rounded-xl text-xs font-bold">
+                        Call 112
+                      </a>
+                      <a href="tel:108" className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold">
+                        Call 108 Ambulance
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setRadius((prev) => Math.min(50, prev + 15))}
+                        className="px-4 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-bold"
+                      >
+                        Expand radius
+                      </button>
+                    </div>
+                  </div>
+                  {unverifiedEmergencyFallback.length > 0 && (
+                    <div className="space-y-3 pt-2">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300 px-1">
+                        Unverified nearby facilities reported in source data — call before visiting
+                      </p>
+                      {unverifiedEmergencyFallback.slice(0, 10).map((hosp) => (
+                        <div
+                          key={hosp.id}
+                          onClick={() => navigate(`/hospital/${hosp.id}`)}
+                          className="rounded-xl p-4 border border-amber-200 dark:border-amber-900/40 bg-white dark:bg-slate-900 cursor-pointer flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{getHospitalDisplayName(hosp.name, hosp.address)}</p>
+                            <div className="flex flex-wrap items-center gap-2 mt-1">
+                              <EmergencyBadge hospital={hosp} surface="emergency" />
+                              {getDistancePresentation(hosp.distance, hasUsableLocation) && (
+                                <span className="text-xs text-slate-500">{getDistancePresentation(hosp.distance, hasUsableLocation)}</span>
+                              )}
+                            </div>
+                          </div>
+                          {hosp.phone ? (
+                            <a
+                              href={getDialerHref(hosp.phone, hosp.address)}
+                              onClick={(e) => e.stopPropagation()}
+                              className="px-3 py-1.5 rounded-lg bg-[#1A3BAA] text-white text-xs font-semibold shrink-0"
+                            >
+                              Call
+                            </a>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : hospitals.length === 0 ? (
                 <div className="glass-panel rounded-2xl p-8 border border-amber-200/50 dark:border-amber-900/30 bg-amber-500/5 dark:bg-amber-950/10 text-center space-y-4">
@@ -855,15 +960,7 @@ export const Search: React.FC = () => {
                             </a>
                           )}
 
-                          {hosp.emergencyAvailable && (
-                            <span className={`h-7 px-2.5 rounded text-sm font-medium flex items-center border ${
-                              hosp.emergencyVerified
-                                ? 'bg-emerald-50 text-[#12805C] border-[#12805C]/30'
-                                : 'bg-amber-50 text-amber-800 border-amber-300/60 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-700/50'
-                            }`}>
-                              {hosp.emergencyVerified ? '24×7 emergency' : 'Emergency reported (unverified)'}
-                            </span>
-                          )}
+                          <EmergencyBadge hospital={hosp} surface={emergencyOnly ? 'emergency' : 'card'} />
 
                           {typeof hosp.distance === 'number' ? (
                             <span className="h-7 px-2.5 rounded bg-[#EEF2FC] dark:bg-blue-950/50 text-[#1A3BAA] dark:text-blue-300 border border-[#1A3BAA]/20 dark:border-blue-800/60 font-medium flex items-center whitespace-nowrap">
@@ -881,7 +978,7 @@ export const Search: React.FC = () => {
                           );
                           if (!matchedSpec) return null;
                           const hasHours = matchedSpec.opdTimings && matchedSpec.opdTimings.trim() && !matchedSpec.opdTimings.toLowerCase().includes('contact facility') && !matchedSpec.opdTimings.includes('09:00 AM - 05:00 PM');
-                          const hasCost = matchedSpec.averageCost > 0;
+                          const hasCost = Boolean(getConsultationFeePresentation(matchedSpec));
                           if (!hasHours && !hasCost) return null;
 
                           return (

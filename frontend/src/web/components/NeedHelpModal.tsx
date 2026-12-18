@@ -48,7 +48,7 @@ export const NeedHelpModal: React.FC<Props> = ({ isOpen, onClose }) => {
             <div 
               onClick={() => {
                 onClose();
-                navigate('/search?emergency=true&sort=distance');
+                navigate('/search?emergency=true&confirmed=true&sort=distance');
               }}
               className="p-5 rounded-2xl border border-red-100 dark:border-red-900/30 bg-red-50/30 dark:bg-red-950/10 hover:bg-red-50 dark:hover:bg-red-950/20 hover:border-red-300 dark:hover:border-red-900/60 transition-all duration-300 cursor-pointer flex flex-col justify-between h-40 group relative overflow-hidden"
             >

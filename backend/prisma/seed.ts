@@ -1,6 +1,8 @@
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { assertNotProductionDatabase } from '../src/utils/safeDbGuard';
 
+assertNotProductionDatabase('prisma/seed.ts');
 const prisma = new PrismaClient();
 
 async function main() {

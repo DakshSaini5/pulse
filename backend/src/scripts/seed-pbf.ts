@@ -4,7 +4,9 @@ import path from 'path';
 import parse from 'osm-pbf-parser';
 import through from 'through2';
 import { PrismaClient } from '@prisma/client';
+import { assertNotProductionDatabase } from '../utils/safeDbGuard';
 
+assertNotProductionDatabase('seed-pbf.ts');
 const prisma = new PrismaClient();
 const pbfPath = path.join(__dirname, '../../data/india-latest.osm.pbf');
 
@@ -28,12 +30,12 @@ function getSpecialties(name: string, isHospital: boolean): string[] {
   if (lowerName.includes('ortho') || lowerName.includes('bone')) specs.add('Orthopedics');
   if (lowerName.includes('child') || lowerName.includes('pediatric')) specs.add('Pediatrics');
   if (lowerName.includes('dental') || lowerName.includes('tooth')) specs.add('Dental');
-  if (lowerName.includes('women') || lowerName.includes('maternity')) specs.add('Gynecology');
-  if (lowerName.includes('skin')) specs.add('Dermatology');
-  if (lowerName.includes('cancer') || lowerName.includes('oncology')) specs.add('Oncology');
-  if (lowerName.includes('ent')) specs.add('ENT');
+  if (/\b(women|maternity|ivf|fertility|infertility)\b/i.test(lowerName)) specs.add('Gynecology');
+  if (/\bskin\b/i.test(lowerName)) specs.add('Dermatology');
+  if (/\b(cancer|oncology)\b/i.test(lowerName)) specs.add('Oncology');
+  if (/\b(ent|ear\s*,?\s*nose\s*(?:&|and)\s*throat|otolaryng\w*)\b/i.test(lowerName)) specs.add('ENT');
 
-  if (lowerName.includes('apollo') || lowerName.includes('manipal') || lowerName.includes('fortis') || lowerName.includes('max super')) {
+  if (/\b(apollo|manipal|fortis|max\s+super)\b/i.test(lowerName) && !/\b(dental|diagnostic|lab|clinic|fertility|cradle|eye|pharmacy)\b/i.test(lowerName) && /\b(hospitals?|research\s+institute)\b/i.test(lowerName)) {
     ['Cardiology', 'Neurology', 'Orthopedics', 'Oncology', 'Pediatrics', 'General Medicine', 'Emergency Medicine'].forEach(s => specs.add(s));
   }
 

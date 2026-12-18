@@ -2,7 +2,9 @@ import { PrismaClient } from '@prisma/client';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { assertNotProductionDatabase } from '../utils/safeDbGuard';
 
+assertNotProductionDatabase('seed-real-data.ts');
 const prisma = new PrismaClient();
 
 const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';

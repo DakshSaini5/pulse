@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams, Link, useSearchParams } from 'react-router-dom';
 import { hospitalAPI, Hospital } from '@core/services/api';
 import { useUserLocation } from '@core/context/LocationContext';
@@ -9,6 +10,8 @@ import {
 import { useAuth } from '@core/context/AuthContext';
 import { formatIndianPhoneNumber, getDialerHref } from '@core/utils/phoneFormatter';
 import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating } from '@core/utils/hospitalLinks';
+import { getConsultationFeePresentation, getDistancePresentation } from '@core/utils/hospitalPresentation';
+import EmergencyBadge from '../components/EmergencyBadge';
 import { getHospitalLocality } from '@core/utils/utils';
 import toast from 'react-hot-toast';
 
@@ -18,37 +21,66 @@ export const HospitalDetail: React.FC = () => {
   const [searchParams] = useSearchParams();
   const specParam = searchParams.get('specialty') || undefined;
   
-  const { latitude: lat, longitude: lng } = useUserLocation();
-  
-  const [hospital, setHospital] = useState<Hospital | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [reviewRating, setReviewRating] = useState(5);
+  const queryClient = useQueryClient();
+  const { searchCoords, hasUsableLocation } = useUserLocation();
+  const activeLat = hasUsableLocation && searchCoords ? searchCoords.latitude : undefined;
+  const activeLng = hasUsableLocation && searchCoords ? searchCoords.longitude : undefined;
+  const latKey = activeLat !== undefined ? activeLat.toFixed(3) : 'none';
+  const lngKey = activeLng !== undefined ? activeLng.toFixed(3) : 'none';
+
+  // PT-018: new reviews start with NO selected stars (deliberate 1-5 selection required)
+  const [reviewRating, setReviewRating] = useState<number | null>(null);
   const [reviewText, setReviewText] = useState('');
-  const [reviews, setReviews] = useState<any[]>([]);
   const [submittingReview, setSubmittingReview] = useState(false);
-  const [totalReviews, setTotalReviews] = useState(0);
+  const [deletingReview, setDeletingReview] = useState(false);
 
-  const fetchDetails = async (userLat = lat, userLng = lng) => {
-    if (!id) return;
-    setLoading(true);
-    try {
-      const [hospitalData, reviewsData] = await Promise.all([
-        hospitalAPI.getById(id, userLat || undefined, userLng || undefined, specParam),
-        hospitalAPI.getReviews(id)
-      ]);
-      setHospital(hospitalData);
-      setReviews(reviewsData.reviews);
-      setTotalReviews(reviewsData.pagination.total);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const detailQuery = useQuery<Hospital>({
+    queryKey: ['hospitals', 'detail', id, { latKey, lngKey, specParam: specParam || '' }],
+    queryFn: () => hospitalAPI.getById(id!, activeLat, activeLng, specParam),
+    enabled: Boolean(id),
+    staleTime: 5 * 60 * 1000,
+    gcTime: 10 * 60 * 1000,
+  });
 
+  const reviewsQuery = useQuery({
+    queryKey: ['hospitals', 'reviews', id],
+    queryFn: () => hospitalAPI.getReviews(id!),
+    enabled: Boolean(id),
+    staleTime: 60 * 1000,
+  });
+
+  const myReviewQuery = useQuery({
+    queryKey: ['account', user?.id, 'hospitalReview', id],
+    queryFn: () => hospitalAPI.getMyReview(id!),
+    enabled: Boolean(id && user?.id),
+    staleTime: 60 * 1000,
+  });
+
+  const hospital = detailQuery.data ?? null;
+  const loading = detailQuery.isLoading;
+  const reviews = reviewsQuery.data?.reviews ?? [];
+  const totalReviews = reviewsQuery.data?.pagination.total ?? 0;
+  const myReview = myReviewQuery.data ?? null;
+
+  // Reset form state cleanly whenever switching hospitals; prepopulate only when user has an existing review (PT-018)
   useEffect(() => {
-    fetchDetails(lat || undefined, lng || undefined);
-  }, [id, lat, lng]);
+    if (myReview) {
+      setReviewRating(myReview.rating);
+      setReviewText(myReview.reviewText);
+    } else {
+      setReviewRating(null);
+      setReviewText('');
+    }
+  }, [id, myReview?.id, myReview?.rating, myReview?.reviewText]);
+
+  const fetchDetails = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['hospitals', 'detail', id] }),
+      queryClient.invalidateQueries({ queryKey: ['hospitals', 'reviews', id] }),
+      queryClient.invalidateQueries({ queryKey: ['account', user?.id, 'hospitalReview', id] }),
+      queryClient.invalidateQueries({ queryKey: ['hospitals', 'search'] }),
+    ]);
+  };
 
   useEffect(() => {
     if (hospital) {
@@ -60,10 +92,15 @@ export const HospitalDetail: React.FC = () => {
 
   const handleAddReview = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reviewText.trim() || !id) return;
+    if (!id) return;
     
     if (!user) {
       toast.error("Please sign in to submit a review.");
+      return;
+    }
+
+    if (reviewRating === null || reviewRating < 1 || reviewRating > 5) {
+      toast.error("Please select a star rating between 1 and 5.");
       return;
     }
 
@@ -74,14 +111,14 @@ export const HospitalDetail: React.FC = () => {
     
     setSubmittingReview(true);
     try {
-      const newRev = await hospitalAPI.postReview(id, reviewRating, reviewText);
-      setReviews(prev => [newRev, ...prev]);
-      setTotalReviews(prev => prev + 1);
-      setReviewText('');
-      setReviewRating(5);
-      
-      toast.success("Review submitted successfully!");
-      fetchDetails();
+      if (myReview) {
+        await hospitalAPI.updateMyReview(id, reviewRating, reviewText.trim());
+        toast.success("Your review has been updated!");
+      } else {
+        await hospitalAPI.postReview(id, reviewRating, reviewText.trim());
+        toast.success("Review submitted successfully!");
+      }
+      await fetchDetails();
     } catch (err: any) {
       const validationMessage = err.response?.data?.errors
         ? err.response.data.errors.map((e: any) => `${e.field}: ${e.message}`).join('\n')
@@ -89,6 +126,22 @@ export const HospitalDetail: React.FC = () => {
       toast.error(validationMessage || err.response?.data?.message || 'Failed to submit review');
     } finally {
       setSubmittingReview(false);
+    }
+  };
+
+  const handleDeleteReview = async () => {
+    if (!id || !myReview || deletingReview) return;
+    setDeletingReview(true);
+    try {
+      await hospitalAPI.deleteMyReview(id);
+      setReviewRating(null);
+      setReviewText('');
+      toast.success("Your review was deleted.");
+      await fetchDetails();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Failed to delete review');
+    } finally {
+      setDeletingReview(false);
     }
   };
 
@@ -172,19 +225,11 @@ export const HospitalDetail: React.FC = () => {
             </a>
           )}
 
-          {hospital.emergencyAvailable && (
-            <span className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${
-              hospital.emergencyVerified
-                ? 'bg-emerald-50 text-[#12805C] border-[#12805C]/30 dark:bg-emerald-950/40 dark:border-emerald-900'
-                : 'bg-amber-50 text-amber-800 border-amber-300/60 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-700/50'
-            }`}>
-              {hospital.emergencyVerified ? '24×7 emergency care' : 'Emergency reported (unverified)'}
-            </span>
-          )}
+          <EmergencyBadge hospital={hospital} surface="detail" className="px-3 py-1.5 rounded-lg text-sm" />
 
-          {typeof hospital.distance === 'number' ? (
+          {getDistancePresentation(hospital.distance, hasUsableLocation) ? (
             <span className="bg-[#EEF2FC] dark:bg-blue-950/50 text-[#1A3BAA] dark:text-blue-300 border border-[#1A3BAA]/20 dark:border-blue-800/60 px-3 py-1.5 rounded-lg text-sm font-medium">
-              {hospital.distance.toFixed(1)} km from your location
+              {getDistancePresentation(hospital.distance, hasUsableLocation)} from your location
             </span>
           ) : null}
         </div>
@@ -211,9 +256,9 @@ export const HospitalDetail: React.FC = () => {
                     </p>
                     <div className="pt-2 border-t border-pulseBorder dark:border-slate-700 flex justify-between items-center text-sm text-slate-600 dark:text-slate-400">
                       <span>Consultation fee</span>
-                      {spec.averageCost > 0 ? (
+                      {getConsultationFeePresentation(spec) ? (
                         <span className="font-semibold text-slate-900 dark:text-white">
-                          ₹{spec.averageCost}
+                          {getConsultationFeePresentation(spec)}
                         </span>
                       ) : (
                         <a
@@ -255,24 +300,29 @@ export const HospitalDetail: React.FC = () => {
             {/* Compose Review form */}
             <form onSubmit={handleAddReview} className="space-y-4 bg-surface dark:bg-slate-800 border border-pulseBorder dark:border-slate-700 p-4 rounded-xl">
               <span className="text-sm font-semibold text-slate-900 dark:text-white block">
-                Leave a review for this hospital
+                {myReview ? 'Edit your review' : 'Leave a review for this hospital'}
               </span>
               
               <div className="flex items-center gap-3">
                 <span className="text-sm text-slate-600 dark:text-slate-400">Rating:</span>
-                <div className="flex gap-1">
+                <div className="flex gap-1" role="radiogroup" aria-label="Select hospital rating">
                   {[1, 2, 3, 4, 5].map(num => (
                     <button
                       key={num}
                       type="button"
                       onClick={() => setReviewRating(num)}
                       className="p-1 rounded transition-colors"
-                      aria-label={`Rate ${num} star`}
+                      aria-label={`Rate ${num} star${num > 1 ? 's' : ''}`}
+                      aria-checked={reviewRating === num}
+                      role="radio"
                     >
-                      <Star className={`w-5 h-5 ${num <= reviewRating ? 'fill-amber-400 text-amber-400' : 'text-slate-300 dark:text-slate-600'}`} />
+                      <Star className={`w-5 h-5 ${reviewRating !== null && num <= reviewRating ? 'fill-amber-400 text-amber-400' : 'text-slate-300 dark:text-slate-600'}`} />
                     </button>
                   ))}
                 </div>
+                {reviewRating === null && (
+                  <span className="text-xs text-slate-500">Select 1–5 stars</span>
+                )}
               </div>
 
               <textarea
@@ -283,15 +333,27 @@ export const HospitalDetail: React.FC = () => {
                 required
                 className="w-full bg-white dark:bg-slate-900 border border-pulseBorder dark:border-slate-700 rounded-xl p-3 text-sm focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary resize-none"
               />
-              <p className="text-sm text-slate-500">Reviews help other people make informed healthcare decisions.</p>
+              <p className="text-sm text-slate-500">Reviews help other people make informed healthcare decisions (minimum 10 characters).</p>
 
-              <button
-                type="submit"
-                disabled={submittingReview}
-                className="px-4 py-2 bg-[#1A3BAA] hover:bg-[#142E86] text-white text-sm font-semibold rounded-xl disabled:opacity-50 transition-colors"
-              >
-                {submittingReview ? 'Submitting...' : 'Submit review'}
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={submittingReview || reviewRating === null || reviewText.trim().length < 10}
+                  className="px-4 py-2 bg-[#1A3BAA] hover:bg-[#142E86] text-white text-sm font-semibold rounded-xl disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  {submittingReview ? 'Saving...' : myReview ? 'Update review' : 'Submit review'}
+                </button>
+                {myReview && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteReview}
+                    disabled={deletingReview}
+                    className="px-4 py-2 border border-red-200 dark:border-red-900/50 text-[#C62828] dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-sm font-semibold rounded-xl disabled:opacity-50 transition-colors"
+                  >
+                    {deletingReview ? 'Deleting...' : 'Delete review'}
+                  </button>
+                )}
+              </div>
             </form>
 
             <div className="space-y-3">

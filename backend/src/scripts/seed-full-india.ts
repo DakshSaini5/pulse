@@ -5,7 +5,9 @@
 import { PrismaClient } from '@prisma/client';
 import fs from 'fs';
 import path from 'path';
+import { assertNotProductionDatabase } from '../utils/safeDbGuard';
 
+assertNotProductionDatabase('seed-full-india.ts');
 const prisma = new PrismaClient();
 
 const OVERPASS_ENDPOINTS = [
@@ -102,10 +104,10 @@ function inferSpecialties(name: string, isHospital: boolean, osmSpec?: string): 
   if (lower.includes('ortho') || lower.includes('bone') || lower.includes('spine')) specs.add('Orthopedics');
   if (lower.includes('child') || lower.includes('pediatric') || lower.includes('pedia') || lower.includes('paedia')) specs.add('Pediatrics');
   if (lower.includes('dental') || lower.includes('tooth') || lower.includes('teeth') || lower.includes('dentist')) specs.add('Dental');
-  if (lower.includes('women') || lower.includes('maternity') || lower.includes('gynae') || lower.includes('gyneco') || lower.includes('obstet')) specs.add('Gynecology');
-  if (lower.includes('skin') || lower.includes('dermato')) specs.add('Dermatology');
-  if (lower.includes('cancer') || lower.includes('oncology') || lower.includes('tumor') || lower.includes('tumour')) specs.add('Oncology');
-  if (lower.includes('ent') || lower.includes('ear') || lower.includes('nose') || lower.includes('throat')) specs.add('ENT');
+  if (/\b(women|maternity|gynae\w*|gyneco\w*|obstet\w*|ivf|fertility|infertility)\b/i.test(lower)) specs.add('Gynecology');
+  if (/\b(skin|dermato\w*|derma\w*)\b/i.test(lower)) specs.add('Dermatology');
+  if (/\b(cancer|oncology|tumor|tumour)\b/i.test(lower)) specs.add('Oncology');
+  if (/\b(ent|ear\s*,?\s*nose\s*(?:&|and)\s*throat|otolaryng\w*)\b/i.test(lower)) specs.add('ENT');
   if (lower.includes('neuro') || lower.includes('brain')) specs.add('Neurology');
   if (lower.includes('kidney') || lower.includes('nephr') || lower.includes('renal') || lower.includes('dialysis')) specs.add('Nephrology');
   if (lower.includes('gastro') || lower.includes('liver') || lower.includes('digestive')) specs.add('Gastroenterology');

@@ -12,9 +12,9 @@ export interface Coordinates {
 }
 
 export interface LocationState {
-  // Backward-compatible fields consumed across screens
-  latitude: number;
-  longitude: number;
+  // Backward-compatible fields consumed across screens (null when no usable location exists)
+  latitude: number | null;
+  longitude: number | null;
   source: 'gps' | 'manual' | 'default';
   label: string;
   locationStatus: 'checking' | 'granted' | 'denied';
@@ -47,10 +47,6 @@ interface LocationContextType extends LocationState {
 }
 
 const LocationContext = createContext<LocationContextType | undefined>(undefined);
-
-const DEFAULT_LAT = 12.9716;
-const DEFAULT_LNG = 77.5946;
-const DEFAULT_LABEL = 'Bengaluru';
 
 const MANUAL_LOCATION_STORAGE_KEY = 'pulse_manual_search_location';
 const GPS_SESSION_CACHE_KEY = 'pulse_gps_session_cache';
@@ -143,8 +139,8 @@ function saveSessionGPSCache(data: { latitude: number; longitude: number; label:
 
 export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<LocationState>({
-    latitude: DEFAULT_LAT,
-    longitude: DEFAULT_LNG,
+    latitude: null,
+    longitude: null,
     source: 'default',
     label: '',
     locationStatus: 'checking',
@@ -598,8 +594,8 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               if (prev.mode === 'manual') return prev;
               return {
                 ...prev,
-                latitude: DEFAULT_LAT,
-                longitude: DEFAULT_LNG,
+                latitude: null,
+                longitude: null,
                 source: 'default',
                 label: '',
                 locationStatus: 'denied',
@@ -628,13 +624,13 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       };
     }
 
-    // Web browser: preserve default non-intrusive prompt state until user enables GPS or picks a city
+    // Web browser: preserve clean unset location state until user enables GPS or picks a city
     updateState(prev => ({
       ...prev,
-      latitude: DEFAULT_LAT,
-      longitude: DEFAULT_LNG,
+      latitude: null,
+      longitude: null,
       source: 'default',
-      label: DEFAULT_LABEL,
+      label: '',
       locationStatus: 'denied',
       permissionStatus: 'prompt',
       acquisitionStatus: 'idle',
@@ -668,8 +664,8 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             try { sessionStorage.removeItem(GPS_SESSION_CACHE_KEY); } catch {}
             updateState(prev => ({
               ...prev,
-              latitude: DEFAULT_LAT,
-              longitude: DEFAULT_LNG,
+              latitude: null,
+              longitude: null,
               source: 'default',
               label: '',
               locationStatus: 'denied',
@@ -759,8 +755,8 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       sessionStorage.removeItem(GPS_SESSION_CACHE_KEY);
     } catch {}
     updateState({
-      latitude: DEFAULT_LAT,
-      longitude: DEFAULT_LNG,
+      latitude: null,
+      longitude: null,
       source: 'default',
       label: '',
       locationStatus: 'denied',

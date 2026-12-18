@@ -1,9 +1,13 @@
 import { PrismaClient } from '@prisma/client';
 import * as fs from 'fs';
 import * as path from 'path';
+import { assertNotProductionDatabase } from '../utils/safeDbGuard';
 
-const prisma = new PrismaClient();
 const DRY_RUN = !process.argv.includes('--execute'); // Safe by default; pass --execute to apply merges
+if (!DRY_RUN) {
+  assertNotProductionDatabase('dedup-hospitals.ts --execute');
+}
+const prisma = new PrismaClient();
 
 // Haversine distance in meters
 function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {

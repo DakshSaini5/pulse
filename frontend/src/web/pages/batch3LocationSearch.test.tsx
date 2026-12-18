@@ -2,6 +2,7 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import { render, screen, waitFor, cleanup, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 let mockIsNative = true;
@@ -162,12 +163,14 @@ describe('Batch 3 Unified Location, Search & Compare Consistency', () => {
     ]);
 
     render(
-      <MemoryRouter>
-        <LocationProvider>
-          <Search />
-          <Comparison />
-        </LocationProvider>
-      </MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <LocationProvider>
+            <Search />
+            <Comparison />
+          </LocationProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
     );
 
     await waitFor(() => {
@@ -216,11 +219,13 @@ describe('Batch 3 Unified Location, Search & Compare Consistency', () => {
     };
 
     render(
-      <MemoryRouter>
-        <LocationProvider>
-          <Harness />
-        </LocationProvider>
-      </MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <LocationProvider>
+            <Harness />
+          </LocationProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
     );
 
     await waitFor(() => expect(screen.getByText(/Location needed to find nearby hospitals/i)).toBeInTheDocument());
@@ -341,12 +346,14 @@ describe('Batch 3 Unified Location, Search & Compare Consistency', () => {
   it('does not query Bengaluru coordinates when location permission is denied', async () => {
     mockCheckPermissions.mockResolvedValue({ location: 'denied' });
     render(
-      <MemoryRouter>
-        <LocationProvider>
-          <Search />
-          <Comparison />
-        </LocationProvider>
-      </MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <LocationProvider>
+            <Search />
+            <Comparison />
+          </LocationProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
     );
 
     await waitFor(() => {

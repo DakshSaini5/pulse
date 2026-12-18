@@ -1,4 +1,6 @@
 import { PrismaClient } from '@prisma/client';
+import { assertNotProductionDatabase } from '../utils/safeDbGuard';
+assertNotProductionDatabase('wipe-db.ts');
 const prisma = new PrismaClient();
 
 async function main() {

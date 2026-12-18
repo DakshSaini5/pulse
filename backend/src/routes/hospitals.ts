@@ -6,8 +6,11 @@ import {
   deriveEmergencyAndHoursIntegrity,
   deriveRatingIntegrity,
   deriveSpecialtyCostAndSchedule,
+  ENT_WORD_BOUNDARY_RE,
   isConfirmedGisArtifact,
   isGenericPlaceholderAddress,
+  isHumanHealthcareFacility,
+  isSpecialtyCompatibleWithFacility,
   isValidLatitudeLongitude,
 } from '../services/hospitalIntegrity';
 import { authenticateToken, AuthenticatedRequest } from '../middleware/auth';
@@ -18,6 +21,11 @@ import { z } from 'zod';
 import https from 'https';
 
 const router = Router();
+
+// Release C feature gate: keeps unvalidated v2.x classification suppression OFF during Releases A & B
+function isV2ClassificationEnabled(): boolean {
+  return process.env.ENABLE_V2_CLASSIFICATION === 'true';
+}
 
 function fetchCityName(lat: number, lng: number): Promise<string> {
   return new Promise((resolve) => {
@@ -96,35 +104,42 @@ function enrichHospitalRecord(
   const ratingInfo = deriveRatingIntegrity(agg.count, agg.avg);
   const emergencyInfo = deriveEmergencyAndHoursIntegrity({
     emergencyAvailable: hosp.emergencyAvailable,
+    emergencyVerified: hosp.emergencyVerified,
+    emergencyVerifiedAt: hosp.emergencyVerifiedAt,
     workingHours: hosp.workingHours,
     externalId: hosp.externalId,
+    dataSource: hosp.dataSource,
+    rawSourceTags: hosp.rawSourceTags,
   });
-  const specialtyNames = Array.isArray(hosp.specialties)
-    ? hosp.specialties.map((s: any) => s?.specialty?.name).filter(Boolean)
-    : [];
-  const facilityType = classifyHospital(hosp.name, { specialtyNames });
+  const v2Enabled = isV2ClassificationEnabled();
+  // Classify purely from facility name/metadata — never circularly from contaminated DB specialty counts
+  const facilityType = v2Enabled ? classifyHospital(hosp.name) : null;
 
   const normalizedSpecialties = Array.isArray(hosp.specialties)
-    ? hosp.specialties.map((s: any) => {
-        const specMeta = deriveSpecialtyCostAndSchedule({
-          averageCost: s.averageCost,
-          opdTimings: s.opdTimings,
-          hospitalName: hosp.name,
-          classification: facilityType,
-        });
-        return {
-          ...s,
-          averageCost: specMeta.averageCost ?? 0,
-          costVerified: Boolean(s.costVerified),
-          opdTimings: s.scheduleVerified && s.opdTimings ? s.opdTimings : (specMeta.opdTimings ?? ''),
-          scheduleVerified: Boolean(s.scheduleVerified) || specMeta.scheduleVerified,
-          provenance: s.provenance || specMeta.provenance,
-        };
-      })
+    ? hosp.specialties
+        .filter((s: any) => {
+          if (!v2Enabled || !facilityType) return true;
+          const specName = s?.specialty?.name || '';
+          return isSpecialtyCompatibleWithFacility(specName, facilityType, hosp.name, s.provenance, hosp.rawSourceTags);
+        })
+        .map((s: any) => {
+          const specMeta = deriveSpecialtyCostAndSchedule({
+            averageCost: s.averageCost,
+            costVerified: s.costVerified,
+            opdTimings: s.opdTimings,
+            hospitalName: hosp.name,
+            classification: facilityType || undefined,
+          });
+          return {
+            ...s,
+            averageCost: specMeta.averageCost ?? 0,
+            costVerified: specMeta.costVerified,
+            opdTimings: s.scheduleVerified && s.opdTimings ? s.opdTimings : (specMeta.opdTimings ?? ''),
+            scheduleVerified: Boolean(s.scheduleVerified) || specMeta.scheduleVerified,
+            provenance: s.provenance || specMeta.provenance,
+          };
+        })
     : [];
-
-  const isEmergencyVerified = Boolean(hosp.emergencyVerified) || emergencyInfo.emergencyVerified;
-  const isHoursVerified = Boolean(hosp.hoursVerified) || emergencyInfo.hoursVerified;
 
   return {
     ...hosp,
@@ -135,10 +150,10 @@ function enrichHospitalRecord(
     ratingSource: ratingInfo.ratingSource,
     ratingVerified: ratingInfo.ratingVerified,
     emergencyAvailable: emergencyInfo.emergencyAvailable,
-    emergencyStatus: isEmergencyVerified ? 'CONFIRMED_24X7' : emergencyInfo.emergencyStatus,
-    emergencyVerified: isEmergencyVerified,
-    workingHours: isHoursVerified ? (hosp.workingHours || emergencyInfo.workingHours) : emergencyInfo.workingHours,
-    hoursVerified: isHoursVerified,
+    emergencyStatus: emergencyInfo.emergencyStatus,
+    emergencyVerified: emergencyInfo.emergencyVerified,
+    workingHours: emergencyInfo.workingHours,
+    hoursVerified: emergencyInfo.hoursVerified,
     addressIsGeneric: isGenericPlaceholderAddress(hosp.address),
     specialties: normalizedSpecialties,
   };
@@ -184,6 +199,7 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
     const lngDiff = radius / (111 * (cosLat > 0.1 ? cosLat : 0.1));
 
     const andConditions: any[] = [
+      { isExcludedFromSearch: false },
       {
         latitude: {
           gte: userLat - latDiff,
@@ -212,7 +228,9 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
         'Dental': ['dental', 'dentist', 'tooth', 'teeth', 'smile', 'oral'],
         'Neurology': ['neuro', 'brain'],
         'Dermatology': ['skin', 'derma'],
-        'ENT': ['ent', 'ear', 'nose', 'throat'],
+        // Omit short substring 'ent'/'ear' from raw SQL contains (causes cENTre/dENTal/hEARt false positives);
+        // matched with strict word-boundary ENT_WORD_BOUNDARY_RE post-fetch instead.
+        'ENT': ['otolaryng', 'nose', 'throat'],
       };
 
       const kws = specialtyKeywords[targetSpecialty] || [];
@@ -356,6 +374,16 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
     let scored = validHospitals
       .map((rawHosp: any) => {
         const enriched = enrichHospitalRecord(rawHosp, reviewAggMap);
+        if (isV2ClassificationEnabled() && enriched.facilityType && !isHumanHealthcareFacility(enriched.facilityType)) {
+          return null;
+        }
+        // Strict word-boundary guard for ENT specialty search
+        if (targetSpecialty === 'ENT') {
+          const hasValidEntSpec = enriched.specialties.some((s: any) => s?.specialty?.name === 'ENT');
+          if (!hasValidEntSpec && !ENT_WORD_BOUNDARY_RE.test(enriched.name || '')) {
+            return null;
+          }
+        }
         const { score, distance, explanation } = scoreHospital(
           enriched,
           activeSpecialty,
@@ -376,10 +404,10 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
           explanation,
         };
       })
-      .filter((h: any) => typeof h.distance === 'number' && h.distance <= radius);
+      .filter((h: any): h is NonNullable<typeof h> => h !== null && typeof h.distance === 'number' && h.distance <= radius);
 
     if (confirmedEmergency === 'true') {
-      scored = scored.filter((h: any) => h.emergencyVerified === true);
+      scored = scored.filter((h: any) => h.emergencyStatus === 'VERIFIED_24X7');
     } else if (emergency === 'true') {
       scored = scored.filter((h: any) => h.emergencyAvailable === true);
     }
@@ -489,7 +517,7 @@ router.get('/compare', async (req: Request, res: Response) => {
 
   try {
     const hospitals = await prisma.hospital.findMany({
-      where: { id: { in: idsArray } },
+      where: { id: { in: idsArray }, isExcludedFromSearch: false },
       include: {
         specialties: {
           include: {
@@ -542,6 +570,7 @@ router.get('/autocomplete', async (req: Request, res: Response) => {
     // BUG-05 FIX: Build a city-scoped where clause for hospitals so autocomplete
     // only returns results from the user's actual city, not the entire DB.
     let hospitalWhereClause: any = {
+      isExcludedFromSearch: false,
       name: { contains: queryText, mode: 'insensitive' }
     };
 
@@ -556,6 +585,7 @@ router.get('/autocomplete', async (req: Request, res: Response) => {
         const lngDiff = boundRadius / (111 * (cosLat > 0.1 ? cosLat : 0.1));
         hospitalWhereClause = {
           AND: [
+            { isExcludedFromSearch: false },
             { name: { contains: queryText, mode: 'insensitive' } },
             { latitude: { gte: userLat - latDiff, lte: userLat + latDiff } },
             { longitude: { gte: userLng - lngDiff, lte: userLng + lngDiff } },
@@ -566,6 +596,7 @@ router.get('/autocomplete', async (req: Request, res: Response) => {
       // Fallback: filter by city name in address if no coordinates
       hospitalWhereClause = {
         AND: [
+          { isExcludedFromSearch: false },
           { name: { contains: queryText, mode: 'insensitive' } },
           { address: { contains: city.trim(), mode: 'insensitive' } },
         ]

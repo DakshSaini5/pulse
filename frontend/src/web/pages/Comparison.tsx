@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useSearchParams, Link, useNavigate } from 'react-router-dom';
 import { hospitalAPI, Hospital } from '@core/services/api';
 import { useUserLocation } from '@core/context/LocationContext';
@@ -9,14 +10,13 @@ import {
 } from 'lucide-react';
 import { getHospitalDisplayName, getHospitalLocality } from '@core/utils/utils';
 import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating } from '@core/utils/hospitalLinks';
+import { getAddressPresentation, getRatingPresentation } from '@core/utils/hospitalPresentation';
+import EmergencyBadge from '../components/EmergencyBadge';
 import toast from 'react-hot-toast';
 
 export const Comparison: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const [hospitals, setHospitals] = useState<Hospital[]>([]);
-  const [nearbyHospitals, setNearbyHospitals] = useState<Hospital[]>([]);
-  const [loading, setLoading] = useState(true);
 
   const {
     latitude: lat,
@@ -30,10 +30,6 @@ export const Comparison: React.FC = () => {
     requestGPSLocation,
   } = useUserLocation();
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
-  const compareRequestIdRef = useRef(0);
-  const compareAbortRef = useRef<AbortController | null>(null);
-  const [resultCityLabel, setResultCityLabel] = useState<string>('');
-  const [fetchError, setFetchError] = useState<string | null>(null);
 
   useEffect(() => {
     document.title = 'Compare hospitals | Pulse';
@@ -43,65 +39,33 @@ export const Comparison: React.FC = () => {
 
   const idsStr = searchParams.get('ids') || '';
   const currentIds = idsStr ? idsStr.split(',').filter(Boolean) : [];
+  const queryLat = hasUsableLocation && searchCoords ? searchCoords.latitude : undefined;
+  const queryLng = hasUsableLocation && searchCoords ? searchCoords.longitude : undefined;
+  const latKey = queryLat !== undefined ? queryLat.toFixed(3) : 'none';
+  const lngKey = queryLng !== undefined ? queryLng.toFixed(3) : 'none';
+  const sortedIdsKey = [...currentIds].sort().join(',');
 
-  // Fetch comparison data and location-aware nearby hospitals
-  useEffect(() => {
-    if (!hasUsableLocation && locationStatus === 'checking') return;
+  const compareQuery = useQuery<Hospital[]>({
+    queryKey: ['hospitals', 'compare', { ids: sortedIdsKey, latKey, lngKey }],
+    queryFn: ({ signal }) => hospitalAPI.compare(currentIds, queryLat, queryLng, signal),
+    enabled: currentIds.length > 0 && (hasUsableLocation || locationStatus !== 'checking'),
+    staleTime: 2 * 60 * 1000,
+    gcTime: 10 * 60 * 1000,
+  });
 
-    const reqId = ++compareRequestIdRef.current;
-    if (compareAbortRef.current) {
-      compareAbortRef.current.abort();
-    }
-    const controller = new AbortController();
-    compareAbortRef.current = controller;
+  const nearbyQuery = useQuery<Hospital[]>({
+    queryKey: ['hospitals', 'search', { q: '', specialty: '', radius: 25, emergency: false, confirmed: false, sort: 'distance', latKey, lngKey, locSource: locationSource, limit: 20 }],
+    queryFn: ({ signal }) => hospitalAPI.search('', '', 25, queryLat, queryLng, cityName || '', signal, 20),
+    enabled: hasUsableLocation && queryLat !== undefined && queryLng !== undefined,
+    staleTime: 2 * 60 * 1000,
+    gcTime: 10 * 60 * 1000,
+  });
 
-    const queryLat = hasUsableLocation && searchCoords ? searchCoords.latitude : undefined;
-    const queryLng = hasUsableLocation && searchCoords ? searchCoords.longitude : undefined;
-    const capturedLabel = cityName || '';
-
-    const loadHospitals = async () => {
-      setLoading(true);
-      setFetchError(null);
-      try {
-        if (currentIds.length > 0) {
-          const data = await hospitalAPI.compare(currentIds, queryLat, queryLng, controller.signal);
-          if (reqId !== compareRequestIdRef.current) return;
-          setHospitals(data);
-        } else {
-          setHospitals([]);
-        }
-
-        // Fetch nearby hospitals only when authoritative location is resolved
-        if (hasUsableLocation && queryLat !== undefined && queryLng !== undefined) {
-          const nearby = await hospitalAPI.search('', '', 25, queryLat, queryLng, capturedLabel, controller.signal, 20);
-          if (reqId !== compareRequestIdRef.current) return;
-          setNearbyHospitals(nearby);
-          setResultCityLabel(capturedLabel);
-        } else {
-          setNearbyHospitals([]);
-          setResultCityLabel('');
-        }
-      } catch (err: any) {
-        if (err?.name === 'CanceledError' || err?.name === 'AbortError' || err?.code === 'ERR_CANCELED') {
-          return;
-        }
-        if (reqId === compareRequestIdRef.current) {
-          setFetchError('Unable to load nearby hospitals. Please try again.');
-        }
-        console.error('Error fetching hospitals for comparison:', err);
-      } finally {
-        if (reqId === compareRequestIdRef.current) {
-          setLoading(false);
-        }
-      }
-    };
-
-    loadHospitals();
-
-    return () => {
-      controller.abort();
-    };
-  }, [idsStr, searchCoords?.latitude, searchCoords?.longitude, cityName, locationStatus, hasUsableLocation]);
+  const hospitals = compareQuery.data ?? [];
+  const nearbyHospitals = nearbyQuery.data ?? [];
+  const loading = compareQuery.isLoading || (hasUsableLocation && nearbyQuery.isLoading);
+  const fetchError = compareQuery.isError || nearbyQuery.isError ? 'Unable to load nearby hospitals. Please try again.' : null;
+  const resultCityLabel = hasUsableLocation ? (cityName || '') : '';
 
   const handleToggleCompare = (id: string) => {
     let newIds = [...currentIds];
@@ -217,19 +181,7 @@ export const Comparison: React.FC = () => {
                 </td>
                 {hospitals.map((h) => (
                   <td key={h.id} className="p-4 sm:p-5">
-                    {h.emergencyAvailable ? (
-                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded text-xs font-semibold border ${
-                        h.emergencyVerified
-                          ? 'bg-emerald-50 text-[#12805C] border-[#12805C]/30'
-                          : 'bg-amber-50 text-amber-800 border-amber-300/60 dark:bg-amber-950/30 dark:text-amber-300'
-                      }`}>
-                        {h.emergencyVerified ? 'Confirmed 24×7' : 'Reported (unverified)'}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-[#4B5563] dark:text-slate-400">
-                        Not listed
-                      </span>
-                    )}
+                    <EmergencyBadge hospital={h} surface="comparison" />
                   </td>
                 ))}
               </tr>
@@ -398,20 +350,30 @@ export const Comparison: React.FC = () => {
                     <h3 className="font-bold text-[#121414] dark:text-white text-base">
                       {getHospitalDisplayName(hosp.name, hosp.address)}
                     </h3>
-                    <span className="flex items-center gap-1 text-xs font-semibold text-[#B45309]">
-                      <Star className="w-3.5 h-3.5 fill-[#B45309]" />
-                      {hosp.rating.toFixed(1)}
-                    </span>
+                    {(() => {
+                      const ratingInfo = getRatingPresentation(hosp);
+                      return ratingInfo.hasRating ? (
+                        <span className="flex items-center gap-1 text-xs font-semibold text-[#B45309] shrink-0">
+                          <Star className="w-3.5 h-3.5 fill-[#B45309]" />
+                          {hosp.rating.toFixed(1)}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-medium text-slate-400 shrink-0">
+                          Unrated
+                        </span>
+                      );
+                    })()}
                   </div>
-                  <p className="text-sm text-[#4B5563] dark:text-slate-400 flex items-center gap-1.5">
-                    <MapPin className="w-4 h-4 text-[#1A3BAA] shrink-0" />
-                    <span className="truncate">{getHospitalLocality(hosp.address) || hosp.address}</span>
-                  </p>
-                  {hosp.emergencyAvailable && (
-                    <span className="inline-block px-2.5 py-0.5 rounded text-sm font-semibold bg-emerald-50 text-[#12805C] border border-[#12805C]/20">
-                      24×7 emergency
-                    </span>
-                  )}
+                  {(() => {
+                    const addr = getAddressPresentation(hosp);
+                    return addr.displayText ? (
+                      <p className="text-sm text-[#4B5563] dark:text-slate-400 flex items-center gap-1.5">
+                        <MapPin className="w-4 h-4 text-[#1A3BAA] shrink-0" />
+                        <span className="truncate">{addr.displayText}</span>
+                      </p>
+                    ) : null;
+                  })()}
+                  <EmergencyBadge hospital={hosp} surface="comparison" />
                 </div>
 
                 <div className="pt-4 mt-2 border-t border-[#E5E7EB] dark:border-slate-800 flex items-center justify-between">

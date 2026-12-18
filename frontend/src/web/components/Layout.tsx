@@ -15,7 +15,7 @@ import { isNativeApp } from '@core/utils/platform';
 import MobileBottomNav from './MobileBottomNav';
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, loading, logout } = useAuth();
+  const { user, authStatus, loading, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -195,7 +195,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   )}
                 </div>
               </>
-            ) : isNativeApp && loading ? null : (
+            ) : (loading || authStatus === 'transient_unavailable') && isNativeApp ? (
+              authStatus === 'transient_unavailable' ? (
+                <span className="text-xs font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800/50">
+                  Reconnecting...
+                </span>
+              ) : null
+            ) : (
               <div className="flex items-center gap-1.5 sm:gap-3">
                 <Link
                   to="/login"
@@ -290,7 +296,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   Log out
                 </button>
               </>
-            ) : isNativeApp && loading ? null : (
+            ) : (loading || authStatus === 'transient_unavailable') && isNativeApp ? (
+              authStatus === 'transient_unavailable' ? (
+                <span className="text-xs font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800/50">
+                  Reconnecting...
+                </span>
+              ) : null
+            ) : (
               <div className="pt-3 border-t border-[#E5E7EB] dark:border-slate-800 flex flex-col gap-2">
                 <Link
                   to="/login"

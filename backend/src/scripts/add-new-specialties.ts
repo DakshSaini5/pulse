@@ -1,5 +1,7 @@
 import { PrismaClient } from '@prisma/client';
+import { assertNotProductionDatabase } from '../utils/safeDbGuard';
 
+assertNotProductionDatabase('add-new-specialties.ts');
 const prisma = new PrismaClient();
 
 async function main() {

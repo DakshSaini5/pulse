@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '@core/context/AuthContext';
-import { emergencyAPI, hospitalAPI, prescriptionAPI, trendAPI, EmergencyContact } from '@core/services/api';
+import { emergencyAPI, hospitalAPI, userAPI, EmergencyContact } from '@core/services/api';
+import { useQuery } from '@tanstack/react-query';
 import EmergencyContactModal from '../components/EmergencyContactModal';
 import NeedHelpModal from '../components/NeedHelpModal';
 import BreathingCuesModal from '../components/BreathingCuesModal';
@@ -94,36 +95,19 @@ export const Landing: React.FC = () => {
     (e.target as HTMLElement).releasePointerCapture(e.pointerId);
   };
 
-  // Dashboard Counts
-  const [dashboardCounts, setDashboardCounts] = useState<{ saved: number; scans: number; trends: number }>(() => {
-    const saved = localStorage.getItem('pulse_cached_counts');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        // ignore
-      }
-    }
-    return { saved: 0, scans: 0, trends: 0 };
+  // Account-scoped lightweight dashboard summary (counts only, cached via TanStack Query)
+  const { data: summaryData } = useQuery({
+    queryKey: ['account', user?.id, 'dashboardSummary'],
+    queryFn: () => userAPI.getDashboardSummary(),
+    enabled: Boolean(user?.id),
+    staleTime: 60 * 1000,
+    gcTime: 10 * 60 * 1000,
   });
-
-  useEffect(() => {
-    if (user && isNativeApp) {
-      Promise.all([
-        hospitalAPI.getSaved(lat, lng).catch(() => []),
-        prescriptionAPI.getAll().catch(() => []),
-        trendAPI.getTrends().catch(() => [])
-      ]).then(([hospitals, prescriptions, trends]) => {
-        const counts = {
-          saved: Array.isArray(hospitals) ? hospitals.length : 0,
-          scans: Array.isArray(prescriptions) ? prescriptions.length : 0,
-          trends: Array.isArray(trends) ? trends.length : 0
-        };
-        setDashboardCounts(counts);
-        localStorage.setItem('pulse_cached_counts', JSON.stringify(counts));
-      });
-    }
-  }, [user, isNativeApp, lat, lng]);
+  const dashboardCounts = {
+    saved: summaryData?.saved ?? 0,
+    scans: summaryData?.scans ?? 0,
+    trends: summaryData?.trends ?? 0,
+  };
 
   useEffect(() => {
     if (user) {
@@ -169,8 +153,8 @@ export const Landing: React.FC = () => {
       try {
         const data = await hospitalAPI.autocomplete(
           searchQuery,
-          lat,
-          lng,
+          lat ?? undefined,
+          lng ?? undefined,
           cityName
         );
         setAutocompleteResults(data);
@@ -569,7 +553,9 @@ export const Landing: React.FC = () => {
                     return (
                       <Link
                         key={spec.name}
-                        to={`/search?specialty=${encodeURIComponent(spec.query)}`}
+                        to={spec.query === 'Emergency'
+                          ? '/search?emergency=true&confirmed=true&sort=distance'
+                          : `/search?specialty=${encodeURIComponent(spec.query)}`}
                         className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3 sm:p-4 flex flex-col items-center justify-center gap-2 hover:border-[#1A3BAA] transition-all group shadow-[0_1px_3px_rgba(0,0,0,0.06)]"
                       >
                         <div className={`w-11 h-11 rounded-full ${spec.bg} ${spec.color} flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform`}>

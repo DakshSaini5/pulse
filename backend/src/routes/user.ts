@@ -18,6 +18,30 @@ import {
 
 const router = express.Router();
 
+// Lightweight authenticated dashboard summary (counts only — avoids downloading full arrays)
+router.get('/dashboard-summary', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const [savedCount, prescriptionsCount, medicalReportsCount, trendsCount, emergencyContactsCount] = await Promise.all([
+      prisma.savedHospital.count({ where: { userId } }),
+      prisma.prescription.count({ where: { userId } }),
+      prisma.medicalReport.count({ where: { userId } }),
+      prisma.healthTrend.count({ where: { userId } }),
+      prisma.emergencyContact.count({ where: { userId } }),
+    ]);
+    return res.json({
+      saved: savedCount,
+      scans: prescriptionsCount,
+      reports: medicalReportsCount,
+      trends: trendsCount,
+      emergencyContacts: emergencyContactsCount,
+    });
+  } catch (err) {
+    console.error('Failed to fetch dashboard summary:', err instanceof Error ? err.message : 'Unknown error');
+    return res.status(500).json({ message: 'Failed to load dashboard summary' });
+  }
+});
+
 // Get profile
 router.get('/profile', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {

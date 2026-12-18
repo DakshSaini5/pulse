@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { hospitalAPI, Hospital } from '@core/services/api';
 import { 
   Heart, MapPin, Star, AlertCircle, ArrowRight, PhoneCall, Phone
@@ -8,6 +9,7 @@ import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useUserLocation } from '@core/context/LocationContext';
 import { getHospitalLocality } from '@core/utils/utils';
 import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating } from '@core/utils/hospitalLinks';
+import EmergencyBadge from '../components/EmergencyBadge';
 
 export const SavedHospitals: React.FC = () => {
   const { user } = useAuth();
@@ -15,9 +17,7 @@ export const SavedHospitals: React.FC = () => {
   const [searchParams] = useSearchParams();
   const isEmergencyCallMode = searchParams.get('emergency_call') === 'true';
 
-  const [hospitals, setHospitals] = useState<Hospital[]>([]);
-  const [loading, setLoading] = useState(true);
-
+  const queryClient = useQueryClient();
   const emergencyHelplines = [
     { name: 'National Emergency Helpline (All-in-One)', phone: '112', desc: 'Central emergency response integration across India.' },
     { name: 'Ambulance Service', phone: '102', desc: 'Primary medical emergency response and hospital transport.' },
@@ -26,41 +26,33 @@ export const SavedHospitals: React.FC = () => {
     { name: 'Fire & Rescue Department', phone: '101', desc: 'Fire outbreaks and critical rescue operations.' },
     { name: 'Women Helpline', phone: '1091', desc: 'Dedicated civil security and protection response.' }
   ];
+  const { latitude: ctxLat, longitude: ctxLng, locationStatus, hasUsableLocation } = useUserLocation();
+  const lat = hasUsableLocation && typeof ctxLat === 'number' ? ctxLat : undefined;
+  const lng = hasUsableLocation && typeof ctxLng === 'number' ? ctxLng : undefined;
+  const latKey = lat !== undefined ? lat.toFixed(3) : 'none';
+  const lngKey = lng !== undefined ? lng.toFixed(3) : 'none';
 
-  const { latitude: ctxLat, longitude: ctxLng, locationStatus } = useUserLocation();
-  const lat = locationStatus === 'granted' ? ctxLat : undefined;
-  const lng = locationStatus === 'granted' ? ctxLng : undefined;
-
-  const fetchSaved = async (userLat?: number, userLng?: number) => {
-    if (!user) {
-      navigate('/login');
-      return;
-    }
-    setLoading(true);
-    try {
-      const data = await hospitalAPI.getSaved(userLat, userLng);
-      setHospitals(data);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { data: hospitals = [], isLoading: loading } = useQuery<Hospital[]>({
+    queryKey: ['account', user?.id, 'savedHospitals', { latKey, lngKey }],
+    queryFn: () => hospitalAPI.getSaved(lat, lng),
+    enabled: Boolean(user?.id) && locationStatus !== 'checking',
+    staleTime: 2 * 60 * 1000,
+    gcTime: 10 * 60 * 1000,
+  });
 
   const handleUnsave = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     try {
       await hospitalAPI.unsave(id);
-      setHospitals(prev => prev.filter(h => h.id !== id));
+      queryClient.setQueryData<Hospital[]>(
+        ['account', user?.id, 'savedHospitals', { latKey, lngKey }],
+        (prev) => (prev ? prev.filter((h) => h.id !== id) : [])
+      );
+      queryClient.invalidateQueries({ queryKey: ['account', user?.id, 'dashboardSummary'] });
     } catch (err) {
       console.error(err);
     }
   };
-
-  useEffect(() => {
-    if (locationStatus === 'checking') return;
-    fetchSaved(lat, lng);
-  }, [lat, lng, locationStatus]);
 
   return (
     <div className="space-y-8 pb-16 text-left">
@@ -190,11 +182,7 @@ export const SavedHospitals: React.FC = () => {
                       </a>
                     )}
 
-                    {hosp.emergencyAvailable && (
-                      <span className="text-[10px] bg-danger/15 border border-danger/25 text-danger px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider">
-                        {hosp.emergencyVerified ? '24/7 ER Room' : 'Emergency (Unverified)'}
-                      </span>
-                    )}
+                    <EmergencyBadge hospital={hosp} surface="card" />
 
                     <span className="text-[10px] bg-primary/10 border border-primary/20 text-primary px-2.5 py-0.5 rounded-full font-bold">
                       Score: {hosp.recommendationScore}%

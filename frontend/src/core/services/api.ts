@@ -65,8 +65,31 @@ async function ensureNativeSecureStorageConfigured(): Promise<void> {
   }
 }
 
-async function getNativeRefreshToken(): Promise<string | null> {
-  if (!Capacitor.isNativePlatform()) return null;
+export type NativeRefreshTokenResult =
+  | { status: 'FOUND'; token: string }
+  | { status: 'EMPTY' }
+  | { status: 'STORAGE_ERROR'; code: string };
+
+export class NativeStorageUnavailableError extends Error {
+  code: string;
+  constructor(code: string, message = 'Secure storage is temporarily unavailable.') {
+    super(message);
+    this.name = 'NativeStorageUnavailableError';
+    this.code = code;
+  }
+}
+
+export function getAuthGeneration(): number {
+  return authGeneration;
+}
+
+export function bumpAuthGeneration(): number {
+  authGeneration += 1;
+  return authGeneration;
+}
+
+async function getNativeRefreshTokenResult(): Promise<NativeRefreshTokenResult> {
+  if (!Capacitor.isNativePlatform()) return { status: 'EMPTY' };
   await ensureNativeSecureStorageConfigured();
   try {
     const secureVal = await SecureStorage.getItem('pulse_refresh_token');
@@ -74,7 +97,8 @@ async function getNativeRefreshToken(): Promise<string | null> {
       // Ensure any stale legacy plaintext copies are purged
       await Preferences.remove({ key: 'pulse_refresh_token' }).catch(() => {});
       try { localStorage.removeItem('pulse_refresh_token'); } catch {}
-      return secureVal;
+      diagLog('auth.storage_result', { status: 'FOUND' });
+      return { status: 'FOUND', token: secureVal };
     }
 
     // One-time migration from legacy plaintext @capacitor/preferences on native devices
@@ -83,7 +107,8 @@ async function getNativeRefreshToken(): Promise<string | null> {
       await SecureStorage.setItem('pulse_refresh_token', prefResult.value);
       await Preferences.remove({ key: 'pulse_refresh_token' }).catch(() => {});
       try { localStorage.removeItem('pulse_refresh_token'); } catch {}
-      return prefResult.value;
+      diagLog('auth.storage_result', { status: 'FOUND', migrated: 'preferences' });
+      return { status: 'FOUND', token: prefResult.value };
     }
 
     // One-time migration from legacy localStorage on native devices
@@ -93,12 +118,22 @@ async function getNativeRefreshToken(): Promise<string | null> {
     if (legacy) {
       await SecureStorage.setItem('pulse_refresh_token', legacy);
       try { localStorage.removeItem('pulse_refresh_token'); } catch {}
-      return legacy;
+      diagLog('auth.storage_result', { status: 'FOUND', migrated: 'localStorage' });
+      return { status: 'FOUND', token: legacy };
     }
-  } catch {
-    // Fail closed on native secure storage errors — never fall back to plaintext storage
+
+    diagLog('auth.storage_result', { status: 'EMPTY' });
+    return { status: 'EMPTY' };
+  } catch (err: any) {
+    const code = String(err?.code || err?.name || 'KEYSTORE_READ_ERROR');
+    diagLog('auth.storage_result', { status: 'STORAGE_ERROR', code });
+    return { status: 'STORAGE_ERROR', code };
   }
-  return null;
+}
+
+async function getNativeRefreshToken(): Promise<string | null> {
+  const res = await getNativeRefreshTokenResult();
+  return res.status === 'FOUND' ? res.token : null;
 }
 
 async function setNativeRefreshToken(token: string | null): Promise<void> {
@@ -121,6 +156,9 @@ export async function clearAllSensitiveStorage(): Promise<void> {
   inMemoryAccessToken = null;
   inMemoryUser = null;
   clearSensitiveLocalStorage();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('pulse:auth-cleared'));
+  }
   if (Capacitor.isNativePlatform()) {
     await ensureNativeSecureStorageConfigured();
     await Promise.allSettled([
@@ -129,6 +167,12 @@ export async function clearAllSensitiveStorage(): Promise<void> {
       Preferences.remove({ key: 'pulse_chat_cache' }),
     ]);
   }
+}
+
+function handleTransientAuthFailure(reason: string): void {
+  if (typeof window === 'undefined') return;
+  diagLog('auth.transient_error', { reason });
+  window.dispatchEvent(new CustomEvent('pulse:auth-transient-error', { detail: { reason } }));
 }
 
 function handleSessionExpiredRedirect(): void {
@@ -150,14 +194,24 @@ async function refreshSessionSingleFlight(prefetchedNativeRefresh?: string | nul
   const gen = authGeneration;
   singleFlightRefreshPromise = (async () => {
     const isNative = Capacitor.isNativePlatform();
-    const nativeRefreshToken = isNative
-      ? (prefetchedNativeRefresh !== undefined ? prefetchedNativeRefresh : await getNativeRefreshToken())
-      : null;
+    let nativeRefreshToken: string | null = null;
+    if (isNative) {
+      if (prefetchedNativeRefresh !== undefined) {
+        nativeRefreshToken = prefetchedNativeRefresh;
+      } else {
+        const storageRes = await getNativeRefreshTokenResult();
+        if (storageRes.status === 'STORAGE_ERROR') {
+          throw new NativeStorageUnavailableError(storageRes.code);
+        }
+        nativeRefreshToken = storageRes.status === 'FOUND' ? storageRes.token : null;
+      }
+    }
 
     if (isNative && !nativeRefreshToken) {
       return null;
     }
 
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const res = await axios.post(
       `${api.defaults.baseURL}/api/auth/refresh`,
       isNative ? { refreshToken: nativeRefreshToken } : {},
@@ -170,6 +224,10 @@ async function refreshSessionSingleFlight(prefetchedNativeRefresh?: string | nul
         },
       }
     );
+    diagLog('auth.refresh_http', {
+      status: res.status,
+      ms: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0),
+    });
 
     if (gen !== authGeneration) {
       return null;
@@ -302,10 +360,19 @@ api.interceptors.response.use(
       } catch (refreshError: any) {
         processQueue(refreshError, null);
 
-        // Only hard-logout if the refresh token is truly rejected (401, 403)
-        if (refreshError.response?.status === 401 || refreshError.response?.status === 403) {
+        // Only hard-logout if the refresh token is truly rejected (401, 403).
+        // Never wipe credentials on transient SecureStorage errors, 429, 5xx, or network drops.
+        const status = refreshError?.response?.status;
+        if (status === 401 || status === 403) {
           await clearAllSensitiveStorage();
           handleSessionExpiredRedirect();
+        } else {
+          const reason = refreshError instanceof NativeStorageUnavailableError
+            ? `storage:${refreshError.code}`
+            : status
+              ? `http:${status}`
+              : 'network';
+          handleTransientAuthFailure(reason);
         }
         return Promise.reject(refreshError);
       } finally {
@@ -586,7 +653,18 @@ export const authAPI = {
         try { return localStorage.getItem('pulse_token'); } catch { return null; }
       })();
       const isNative = Capacitor.isNativePlatform();
-      const nativeRefresh = isNative ? await getNativeRefreshToken() : null;
+      let nativeRefresh: string | null = null;
+      if (isNative) {
+        const storageRes = await getNativeRefreshTokenResult();
+        if (storageRes.status === 'STORAGE_ERROR') {
+          clearSensitiveLocalStorage();
+          if (inMemoryAccessToken) {
+            return authAPI.verifyToken();
+          }
+          throw new NativeStorageUnavailableError(storageRes.code);
+        }
+        nativeRefresh = storageRes.status === 'FOUND' ? storageRes.token : null;
+      }
       clearSensitiveLocalStorage();
 
       if (!inMemoryAccessToken && legacyAccess) {
@@ -697,8 +775,12 @@ export const hospitalAPI = {
     lng?: number,
     city?: string,
     signal?: AbortSignal,
-    limit?: number
+    limit?: number,
+    options?: { emergency?: boolean; confirmedEmergency?: boolean; sort?: string }
   ) => {
+    const emergency = Boolean(options?.emergency);
+    const confirmedEmergency = Boolean(options?.confirmedEmergency);
+    const sort = options?.sort || '';
     const cacheKey =
       typeof lat === 'number' && typeof lng === 'number'
         ? JSON.stringify({
@@ -708,6 +790,9 @@ export const hospitalAPI = {
             lat: lat.toFixed(3),
             lng: lng.toFixed(3),
             l: limit || 150,
+            e: emergency,
+            ce: confirmedEmergency,
+            sort,
           })
         : null;
 
@@ -719,7 +804,18 @@ export const hospitalAPI = {
     }
 
     const res = await api.get('/api/hospitals', {
-      params: { query, specialty, maxDistance, lat, lng, city, ...(limit ? { limit } : {}) },
+      params: {
+        query,
+        specialty,
+        maxDistance,
+        lat,
+        lng,
+        city,
+        ...(limit ? { limit } : {}),
+        ...(emergency ? { emergency: 'true' } : {}),
+        ...(confirmedEmergency ? { confirmedEmergency: 'true' } : {}),
+        ...(sort ? { sort } : {}),
+      },
       signal,
     });
     const data = res.data.data as Hospital[];
@@ -772,7 +868,19 @@ export const hospitalAPI = {
   },
   postReview: async (id: string, rating: number, reviewText: string) => {
     const res = await api.post(`/api/hospitals/${id}/reviews`, { rating, reviewText });
-    return res.data as Review;
+    return res.data as Review & { averageRating?: number; reviewCount?: number };
+  },
+  getMyReview: async (id: string) => {
+    const res = await api.get(`/api/hospitals/${id}/reviews/me`);
+    return (res.data?.review || null) as Review | null;
+  },
+  updateMyReview: async (id: string, rating: number, reviewText: string) => {
+    const res = await api.put(`/api/hospitals/${id}/reviews/me`, { rating, reviewText });
+    return res.data as Review & { averageRating?: number; reviewCount?: number };
+  },
+  deleteMyReview: async (id: string) => {
+    const res = await api.delete(`/api/hospitals/${id}/reviews/me`);
+    return res.data as { message: string; averageRating: number; reviewCount: number };
   },
   addHospital: async (data: any) => {
     const res = await api.post('/api/hospitals', data);
@@ -898,6 +1006,16 @@ export const adminAPI = {
 };
 
 export const userAPI = {
+  getDashboardSummary: async () => {
+    const res = await api.get('/api/user/dashboard-summary');
+    return res.data as {
+      saved: number;
+      scans: number;
+      reports: number;
+      trends: number;
+      emergencyContacts: number;
+    };
+  },
   getProfile: async () => {
     const res = await api.get('/api/user/profile');
     return res.data as UserProfile;

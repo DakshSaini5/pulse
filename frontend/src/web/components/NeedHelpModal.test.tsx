@@ -44,7 +44,7 @@ describe('NeedHelpModal', () => {
     }
     
     expect(mockOnClose).toHaveBeenCalled();
-    expect(mockNavigate).toHaveBeenCalledWith('/search?emergency=true&sort=distance');
+    expect(mockNavigate).toHaveBeenCalledWith('/search?emergency=true&confirmed=true&sort=distance');
   });
 
   it('shows web-specific emergency text when isNativeApp is false', async () => {

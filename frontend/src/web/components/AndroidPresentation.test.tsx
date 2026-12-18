@@ -2,6 +2,7 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 let mockIsNativeApp = false;
@@ -141,9 +142,11 @@ describe('Android vs Website presentation boundaries (Batches 1 & 2)', () => {
     mockIsNativeApp = true;
     mockAuthState = { user: null, loading: true, logout: vi.fn() };
     render(
-      <MemoryRouter>
-        <Landing />
-      </MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <Landing />
+        </MemoryRouter>
+      </QueryClientProvider>
     );
 
     expect(screen.queryByText('How Pulse works')).not.toBeInTheDocument();

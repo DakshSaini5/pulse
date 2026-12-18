@@ -63,17 +63,19 @@ describe('Hospital Data Integrity & Classification', () => {
     });
     expect(legacyOsm.emergencyAvailable).toBe(true);
     expect(legacyOsm.emergencyVerified).toBe(false);
-    expect(legacyOsm.emergencyStatus).toBe('REPORTED_UNVERIFIED');
+    expect(legacyOsm.emergencyStatus).toBe('LEGACY_UNVERIFIED');
     expect(legacyOsm.workingHours).toBeNull();
     expect(legacyOsm.hoursVerified).toBe(false);
 
     const verified = deriveEmergencyAndHoursIntegrity({
       emergencyAvailable: true,
+      emergencyVerified: true,
+      emergencyVerifiedAt: new Date(),
       workingHours: 'Mon-Sun 00:00-24:00',
       externalId: 'osm-relation-123',
     });
     expect(verified.emergencyVerified).toBe(true);
-    expect(verified.emergencyStatus).toBe('CONFIRMED_24X7');
+    expect(verified.emergencyStatus).toBe('VERIFIED_24X7');
     expect(verified.workingHours).toBe('Mon-Sun 00:00-24:00');
   });
 
@@ -191,7 +193,7 @@ describe('Hospitals API Routes Integrity', () => {
     expect(res.body.distance).toBeNull();
     expect(res.body.rating).toBe(0);
     expect(res.body.ratingSource).toBe('UNRATED');
-    expect(res.body.emergencyStatus).toBe('REPORTED_UNVERIFIED');
+    expect(res.body.emergencyStatus).toBe('LEGACY_UNVERIFIED');
     expect(res.body.workingHours).toBeNull();
   });
 
@@ -242,7 +244,7 @@ describe('Hospitals API Routes Integrity', () => {
     const generalRes = await request(app).get('/api/hospitals?lat=28.6139&lng=77.2090');
     expect(generalRes.status).toBe(200);
     expect(generalRes.body.data).toHaveLength(1);
-    expect(generalRes.body.data[0].emergencyStatus).toBe('REPORTED_UNVERIFIED');
+    expect(generalRes.body.data[0].emergencyStatus).toBe('LEGACY_UNVERIFIED');
     expect(generalRes.body.data[0].dataSource).toBe('OSM');
   });
 });

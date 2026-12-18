@@ -1,5 +1,5 @@
 import React, { useEffect, Suspense, lazy } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 import { StatusBar, Style } from '@capacitor/status-bar';
@@ -46,15 +46,36 @@ const queryClient = new QueryClient({
   },
 });
 
-// Scroll to top of page on route transitions
+// Scroll to top on new route navigation while preserving /search scroll on Back (POP)
 const ScrollToTop: React.FC = () => {
   const { pathname } = useLocation();
+  const navType = useNavigationType();
 
   useEffect(() => {
-    diagLog('nav.route_change', { pathname, count: diagCount('nav.route') });
+    diagLog('nav.route_change', { pathname, navType, count: diagCount('nav.route') });
+    if (navType === 'POP' && pathname === '/search') {
+      return;
+    }
     window.scrollTo(0, 0);
-  }, [pathname]);
+  }, [pathname, navType]);
 
+  return null;
+};
+
+// Purges account-scoped private caches whenever auth is cleared or account switches
+const AuthCacheBridge: React.FC = () => {
+  useEffect(() => {
+    const purgeAccountCaches = () => {
+      queryClient.cancelQueries({ queryKey: ['account'] });
+      queryClient.removeQueries({ queryKey: ['account'] });
+    };
+    window.addEventListener('pulse:auth-cleared', purgeAccountCaches);
+    window.addEventListener('pulse:session-expired', purgeAccountCaches);
+    return () => {
+      window.removeEventListener('pulse:auth-cleared', purgeAccountCaches);
+      window.removeEventListener('pulse:session-expired', purgeAccountCaches);
+    };
+  }, []);
   return null;
 };
 
@@ -159,6 +180,7 @@ export const App: React.FC = () => {
   return (
     <QueryClientProvider client={queryClient}>
       <Router>
+        <AuthCacheBridge />
         <ScrollToTop />
         <NativeHandler />
         <AuthProvider>

@@ -1,5 +1,7 @@
 import { PrismaClient } from '@prisma/client';
+import { assertNotProductionDatabase } from '../utils/safeDbGuard';
 
+assertNotProductionDatabase('seed-delhi.ts');
 const prisma = new PrismaClient();
 
 const delhiHospitals = [

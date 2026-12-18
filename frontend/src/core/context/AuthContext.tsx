@@ -13,8 +13,11 @@ interface User {
   authProvider?: string;
 }
 
+export type AuthStatus = 'hydrating' | 'authenticated' | 'transient_unavailable' | 'unauthenticated';
+
 interface AuthContextType {
   user: User | null;
+  authStatus: AuthStatus;
   loading: boolean;
   authError: string | null;
   login: (identifier: string, password: string) => Promise<void>;
@@ -26,13 +29,25 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const MAX_TRANSIENT_RETRIES = 3;
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>('hydrating');
   const [authError, setAuthError] = useState<string | null>(null);
   const userRef = useRef<User | null>(null);
-  const transientBootstrapErrorRef = useRef(false);
+  const authStatusRef = useRef<AuthStatus>('hydrating');
+  const retryCountRef = useRef(0);
+  const loading = authStatus === 'hydrating';
+
+  const setMachineState = useCallback((nextStatus: AuthStatus, reason: string) => {
+    const prev = authStatusRef.current;
+    if (prev !== nextStatus) {
+      diagLog('auth.state_transition', { from: prev, to: nextStatus, reason });
+    }
+    authStatusRef.current = nextStatus;
+    setAuthStatus(nextStatus);
+  }, []);
 
   useEffect(() => {
     userRef.current = user;
@@ -41,28 +56,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const runBootstrap = useCallback(async () => {
     const t0 = performance.now();
     diagLog('auth.bootstrap_start', { count: diagCount('auth.bootstrap') });
-    setLoading(true);
+    if (!userRef.current) {
+      setMachineState('hydrating', 'bootstrap_start');
+    }
     setAuthError(null);
     try {
       const freshUser = await authAPI.bootstrapSession();
-      transientBootstrapErrorRef.current = false;
-      setUser(freshUser || null);
+      retryCountRef.current = 0;
+      if (freshUser) {
+        setUser(freshUser);
+        setMachineState('authenticated', 'bootstrap_ok');
+      } else {
+        setUser(null);
+        setMachineState('unauthenticated', 'bootstrap_empty');
+      }
       diagLog('auth.bootstrap_done', { ms: Math.round(performance.now() - t0), authenticated: Boolean(freshUser) });
     } catch (error: any) {
-      diagLog('auth.bootstrap_error', { ms: Math.round(performance.now() - t0), status: error.response?.status || 0 });
-      if (error.response?.status === 401 || error.response?.status === 403) {
-        transientBootstrapErrorRef.current = false;
+      const status = error?.response?.status || 0;
+      diagLog('auth.bootstrap_error', { ms: Math.round(performance.now() - t0), status, code: error?.code || error?.name || 'unknown' });
+      if (status === 401 || status === 403) {
+        retryCountRef.current = 0;
         await authAPI.logout();
         setUser(null);
+        setMachineState('unauthenticated', `bootstrap_http_${status}`);
       } else {
-        transientBootstrapErrorRef.current = true;
         setAuthError('Unable to reach authentication service. Your session will retry automatically.');
-        console.warn('[Pulse] Silent session bootstrap failed due to network/server error.');
+        setMachineState('transient_unavailable', status ? `bootstrap_http_${status}` : (error?.code || 'network'));
+        console.warn('[Pulse] Silent session bootstrap failed due to transient storage/network/server error.');
       }
-    } finally {
-      setLoading(false);
     }
-  }, []);
+  }, [setMachineState]);
 
   useEffect(() => {
     diagLog('auth.provider_mount', { count: diagCount('auth.provider') });
@@ -72,16 +95,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     const handleSessionExpired = () => {
-      transientBootstrapErrorRef.current = false;
+      retryCountRef.current = 0;
       setUser(null);
-      setLoading(false);
+      setAuthError(null);
+      setMachineState('unauthenticated', 'session_expired_event');
+    };
+    const handleTransientError = (e: Event) => {
+      const reason = (e as CustomEvent)?.detail?.reason || 'interceptor_transient';
+      setAuthError('Connection interrupted. Retrying your session safely.');
+      // Preserve in-memory user identity during transient errors while flagging unavailable state
+      setMachineState('transient_unavailable', String(reason));
     };
     window.addEventListener('pulse:session-expired', handleSessionExpired);
+    window.addEventListener('pulse:auth-transient-error', handleTransientError);
 
     let appStateListener: Promise<{ remove: () => Promise<void> }> | null = null;
     if (Capacitor.isNativePlatform()) {
       appStateListener = CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-        if (isActive && !userRef.current && transientBootstrapErrorRef.current) {
+        diagLog('app.state_change', { isActive, authStatus: authStatusRef.current });
+        if (isActive && authStatusRef.current === 'transient_unavailable' && retryCountRef.current < MAX_TRANSIENT_RETRIES) {
+          retryCountRef.current += 1;
           runBootstrap();
         }
       });
@@ -89,20 +122,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       window.removeEventListener('pulse:session-expired', handleSessionExpired);
+      window.removeEventListener('pulse:auth-transient-error', handleTransientError);
       if (appStateListener) {
         appStateListener.then((l) => l.remove()).catch(() => {});
       }
     };
-  }, [runBootstrap]);
+  }, [runBootstrap, setMachineState]);
 
   const refreshUser = async () => {
     try {
       const userData = await authAPI.verifyToken();
       setUser(userData);
+      setMachineState(userData ? 'authenticated' : 'unauthenticated', 'refresh_user');
     } catch (err: any) {
       if (err.response?.status === 401 || err.response?.status === 403) {
-        authAPI.logout();
+        await authAPI.logout();
         setUser(null);
+        setMachineState('unauthenticated', 'refresh_user_rejected');
+      } else {
+        setMachineState('transient_unavailable', 'refresh_user_transient');
       }
     }
   };
@@ -110,36 +148,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = async (identifier: string, password: string) => {
     setAuthError(null);
     const data = await authAPI.login(identifier, password);
-    transientBootstrapErrorRef.current = false;
+    retryCountRef.current = 0;
     setUser(data.user);
-    setLoading(false);
+    setMachineState('authenticated', 'login_ok');
   };
 
   const googleLogin = async (credential: string) => {
     setAuthError(null);
     const data = await authAPI.googleAuth(credential);
-    transientBootstrapErrorRef.current = false;
+    retryCountRef.current = 0;
     setUser(data.user);
-    setLoading(false);
+    setMachineState('authenticated', 'google_login_ok');
   };
 
   const register = async (name: string, email: string, mobileNumber: string, password: string, code: string) => {
     setAuthError(null);
     const data = await authAPI.register(name, email, mobileNumber, password, code);
-    transientBootstrapErrorRef.current = false;
+    retryCountRef.current = 0;
     setUser(data.user);
-    setLoading(false);
+    setMachineState('authenticated', 'register_ok');
   };
 
   const logout = () => {
-    transientBootstrapErrorRef.current = false;
+    retryCountRef.current = 0;
     setAuthError(null);
     authAPI.logout();
     setUser(null);
+    setMachineState('unauthenticated', 'explicit_logout');
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, authError, login, googleLogin, register, logout, refreshUser, retrySessionRestore: runBootstrap }}>
+    <AuthContext.Provider value={{ user, authStatus, loading, authError, login, googleLogin, register, logout, refreshUser, retrySessionRestore: runBootstrap }}>
       {children}
     </AuthContext.Provider>
   );

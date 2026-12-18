@@ -406,10 +406,10 @@ export const PublicLanding: React.FC = () => {
                       <span className="text-[8.5px] sm:text-[10px] text-slate-500 font-medium truncate">Search hospitals or specialties</span>
                     </div>
 
-                    {/* Emergency banner in mock app */}
-                    <div className="bg-red-50 text-[#C62828] border border-red-200 px-1.5 py-0.5 rounded-md text-[7.5px] sm:text-[9px] font-medium flex items-center justify-between">
-                      <span>Emergency? Call 112</span>
-                      <span className="font-semibold text-[#1A3BAA] underline">24×7 hospitals</span>
+                    {/* Emergency banner in mock app — interactive for quick emergency access */}
+                    <div className="bg-red-50 text-[#C62828] border border-red-200 px-1.5 py-0.5 rounded-md text-[7.5px] sm:text-[9px] font-medium flex items-center justify-between gap-1">
+                      <a href="tel:112" className="hover:underline font-semibold">Emergency? Call 112</a>
+                      <Link to="/search?emergency=true&confirmed=true&sort=distance" className="font-semibold text-[#1A3BAA] underline">24×7 hospitals</Link>
                     </div>
 
                     {/* Mock Feature Pills */}
@@ -761,7 +761,7 @@ export const PublicLanding: React.FC = () => {
               <span>Medical emergency? Call 112.</span>
             </div>
             <Link
-              to="/search?emergency=true"
+              to="/search?emergency=true&confirmed=true&sort=distance"
               className="text-sm font-semibold underline whitespace-nowrap"
             >
               View 24×7 emergency hospitals →

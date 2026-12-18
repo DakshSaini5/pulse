@@ -145,7 +145,7 @@ export const ReportCenter: React.FC = () => {
 
   const fetchMatchedHospitals = async (specialtyName: string, userLat = lat, userLng = lng) => {
     try {
-      const data = await hospitalAPI.search('', specialtyName, 25, userLat, userLng);
+      const data = await hospitalAPI.search('', specialtyName, 25, userLat ?? undefined, userLng ?? undefined);
       setMatchedHospitals(data.slice(0, 3));
     } catch (err) {
       console.error(err);

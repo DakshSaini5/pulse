@@ -2,10 +2,14 @@ import { PrismaClient } from '@prisma/client';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isConfirmedGisArtifact } from '../services/hospitalIntegrity';
+import { assertNotProductionDatabase } from '../utils/safeDbGuard';
 
-const prisma = new PrismaClient();
 const EXECUTE = process.argv.includes('--execute');
 const ROLLBACK_ARG = process.argv.find((a) => a.startsWith('--rollback='));
+if (EXECUTE || ROLLBACK_ARG) {
+  assertNotProductionDatabase('cleanup-gis-artifacts.ts');
+}
+const prisma = new PrismaClient();
 
 async function rollbackFromSnapshot(snapshotPath: string) {
   const raw = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
