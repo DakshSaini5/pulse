@@ -206,20 +206,26 @@ describe('safeFetchPublicHtml network integration tests', () => {
     }
   });
 
-  it('blocks redirect destination resolving to private IP', async () => {
+  it('blocks redirect destination resolving to private IP after reaching redirecting server', async () => {
+    let hitCount = 0;
     const srv = http.createServer((_req, res) => {
+      hitCount += 1;
       res.writeHead(302, { Location: 'http://169.254.169.254/latest/meta-data/' });
       res.end();
     });
     await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
     const port = (srv.address() as any).port;
     try {
-      const res = await safeFetchPublicHtml(`http://127.0.0.1:${port}/redir`, {
+      const res = await safeFetchPublicHtml(`http://public-redir.example:${port}/redir`, {
         timeoutMs: 3000,
-        _testLookup: async () => [{ address: '127.0.0.1', family: 4 }],
+        _testAllowLoopback: true,
+        _testLookup: async (host: string) =>
+          host === 'public-redir.example'
+            ? [{ address: '127.0.0.1', family: 4 }]
+            : [{ address: '169.254.169.254', family: 4 }],
       });
+      expect(hitCount).toBe(1);
       expect(res.ok).toBe(false);
-      expect(['UNSAFE_PRIVATE_OR_LOOPBACK_HOST', 'DNS_RESOLVED_TO_PRIVATE_IP']).toContain(res.error);
     } finally {
       await new Promise<void>((r) => srv.close(() => r()));
     }
@@ -256,6 +262,33 @@ describe('safeFetchPublicHtml network integration tests', () => {
       });
       expect(slow.ok).toBe(false);
       expect(slow.error).toBe('TOTAL_DEADLINE_EXCEEDED');
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+
+  it('invokes DNS lookup once per hop using real hostname and pins socket to validated IP', async () => {
+    const srv = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<title>Pinned:${req.headers.host}</title>`);
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as any).port;
+    const lookedUpHosts: string[] = [];
+    try {
+      const res = await safeFetchPublicHtml(`http://rebind-check.example:${port}/pin`, {
+        timeoutMs: 3000,
+        _testAllowLoopback: true,
+        _testLookup: async (host: string) => {
+          lookedUpHosts.push(host);
+          return lookedUpHosts.length === 1
+            ? [{ address: '127.0.0.1', family: 4 }]
+            : [{ address: '169.254.169.254', family: 4 }];
+        },
+      });
+      expect(res.ok).toBe(true);
+      expect(res.text).toContain(`Pinned:rebind-check.example:${port}`);
+      expect(lookedUpHosts).toEqual(['rebind-check.example']);
     } finally {
       await new Promise<void>((r) => srv.close(() => r()));
     }

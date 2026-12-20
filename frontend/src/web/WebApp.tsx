@@ -36,6 +36,7 @@ import { Disclaimer } from './pages/Disclaimer';
 import { HowItWorks } from './pages/HowItWorks';
 import { PulsePlus } from './pages/PulsePlus';
 import { MedicalTerms } from './pages/MedicalTerms';
+import { DataSources } from './pages/DataSources';
 import { attachGlobalDiagListeners, diagCount, diagLog } from '../core/utils/diag';
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -199,6 +200,7 @@ export const App: React.FC = () => {
                 <Route path="/analyze" element={<Navigate to="/reports" replace />} />
                 <Route path="/prescriptions" element={<PrescriptionCenter />} />
                 <Route path="/medical-terms" element={<MedicalTerms />} />
+                <Route path="/data-sources" element={<DataSources />} />
                 <Route path="/how-it-works" element={<HowItWorks />} />
                 <Route path="/faq" element={<FAQ />} />
                 <Route path="/pulse-plus" element={<PulsePlus />} />

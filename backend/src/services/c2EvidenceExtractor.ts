@@ -198,8 +198,9 @@ export async function safeFetchPublicHtml(
   const deadline = Date.now() + (options?.timeoutMs ?? 8000);
   const maxBytes = options?.maxBytes ?? 250_000;
   const maxRedirects = options?.maxRedirects ?? 3;
-  const allowLoopback = Boolean(options?._testAllowLoopback);
-  const lookupFn = options?._testLookup ?? ((host: string) => dns.lookup(host, { all: true }));
+  const isTestEnv = process.env.NODE_ENV === 'test';
+  const allowLoopback = isTestEnv && Boolean(options?._testAllowLoopback);
+  const lookupFn = (isTestEnv && options?._testLookup) ? options._testLookup : ((host: string) => dns.lookup(host, { all: true }));
 
   let currentUrl = rawUrl;
   for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -226,9 +227,21 @@ export async function safeFetchPublicHtml(
     const parsed = new URL(check.normalizedUrl);
     let resolved: Array<{ address: string; family: number }>;
     try {
-      resolved = await lookupFn(parsed.hostname);
-    } catch {
-      return { ok: false, status: 0, text: '', error: 'DNS_LOOKUP_FAILED' };
+      const dnsRemaining = Math.max(1, deadline - Date.now());
+      resolved = await new Promise<Array<{ address: string; family: number }>>((res, rej) => {
+        const dt = setTimeout(() => rej(new Error('TOTAL_DEADLINE_EXCEEDED')), dnsRemaining);
+        lookupFn(parsed.hostname).then(
+          (v) => { clearTimeout(dt); res(v); },
+          (e) => { clearTimeout(dt); rej(e); }
+        );
+      });
+    } catch (e: any) {
+      return {
+        ok: false,
+        status: 0,
+        text: '',
+        error: e?.message === 'TOTAL_DEADLINE_EXCEEDED' ? 'TOTAL_DEADLINE_EXCEEDED' : 'DNS_LOOKUP_FAILED',
+      };
     }
     if (!resolved.length || (!allowLoopback && resolved.some((a) => isPrivateOrUnsafeHost(a.address)))) {
       return { ok: false, status: 0, text: '', error: 'DNS_RESOLVED_TO_PRIVATE_IP' };
@@ -266,7 +279,14 @@ export async function safeFetchPublicHtml(
             Accept: 'text/html,application/xhtml+xml',
           },
           // Pin socket directly to the pre-validated IP (prevents DNS rebinding TOCTOU!)
-          lookup: (_host, _opts, cb) => cb(null, pinned.address, pinned.family),
+          // Supports both single-address and Node 22+ { all: true } lookup signatures.
+          lookup: (_host, opts, cb) => {
+            if (opts && (opts as any).all) {
+              cb(null, [{ address: pinned.address, family: pinned.family }] as any);
+            } else {
+              cb(null, pinned.address, pinned.family);
+            }
+          },
         },
         (res) => {
           const status = res.statusCode || 0;

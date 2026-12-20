@@ -322,6 +322,7 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
         latitude: true,
         longitude: true,
         rating: true,
+        reviewCount: true,
         phone: true,
         email: true,
         website: true,
@@ -356,7 +357,9 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
 
     // Non-destructive GIS artifact filter (preserves clinics missing phone/externalId and OSM multipolygons)
     const validHospitals = hospitalsList.filter((h: any) => !isConfirmedGisArtifact(h));
-    const reviewAggMap = await fetchReviewAggregates(validHospitals.map((h: any) => h.id));
+    // Transactionally maintained Hospital.reviewCount avoids an extra DB round-trip when all results have 0 reviews
+    const idsWithReviews = validHospitals.filter((h: any) => Number(h.reviewCount || 0) > 0).map((h: any) => h.id);
+    const reviewAggMap = idsWithReviews.length > 0 ? await fetchReviewAggregates(idsWithReviews) : new Map<string, { count: number; avg: number | null }>();
 
     // Score and filter by distance radius
     const scoreStart = Date.now();
@@ -473,7 +476,8 @@ router.get('/saved', authenticateToken, async (req: AuthenticatedRequest, res: R
       }
     });
 
-    const savedReviewAggMap = await fetchReviewAggregates(saved.map(s => s.hospital.id));
+    const savedIdsWithReviews = saved.filter(s => Number(s.hospital.reviewCount || 0) > 0).map(s => s.hospital.id);
+    const savedReviewAggMap = savedIdsWithReviews.length > 0 ? await fetchReviewAggregates(savedIdsWithReviews) : new Map<string, { count: number; avg: number | null }>();
     const result = saved.map(s => {
       const enriched = enrichHospitalRecord(s.hospital, savedReviewAggMap);
       const { score, distance, explanation } = scoreHospital(
@@ -527,7 +531,8 @@ router.get('/compare', async (req: Request, res: Response) => {
       },
     });
 
-    const compareReviewAggMap = await fetchReviewAggregates(hospitals.map(h => h.id));
+    const compareIdsWithReviews = hospitals.filter(h => Number(h.reviewCount || 0) > 0).map(h => h.id);
+    const compareReviewAggMap = compareIdsWithReviews.length > 0 ? await fetchReviewAggregates(compareIdsWithReviews) : new Map<string, { count: number; avg: number | null }>();
     const scored = hospitals.map(hosp => {
       const enriched = enrichHospitalRecord(hosp, compareReviewAggMap);
       const { score, distance, explanation } = scoreHospital(
@@ -643,6 +648,84 @@ router.get('/autocomplete', async (req: Request, res: Response) => {
   }
 });
 
+// GET /api/hospitals/data-sources (Public - ODbL 1.0 attribution & derived dataset policy)
+router.get('/data-sources', (_req: Request, res: Response) => {
+  return res.json({
+    attribution: '© OpenStreetMap contributors',
+    license: 'Open Database License (ODbL) 1.0',
+    licenseUrl: 'https://opendatacommons.org/licenses/odbl/1-0/',
+    primarySource: 'https://download.geofabrik.de/asia/india-latest.osm.pbf',
+    derivedDatasetVersion: 'pulse-osm-derived-v1',
+    publicFieldsAllowlist: [
+      'externalId',
+      'osmType',
+      'name',
+      'address',
+      'latitude',
+      'longitude',
+      'facilityType',
+      'dataSource',
+      'sourceLicense',
+      'observedAt',
+    ],
+    excludedPrivateData: 'User accounts, saved hospitals, reviews, prescriptions, medical reports, credentials, and private communications are strictly excluded from all ODbL-derived exports.',
+    classificationNotice: 'Hospital specialties, ratings, and emergency verification statuses are separate from OSM-derived location records; OSM emergency tags are never treated as verified 24x7 emergency departments.',
+  });
+});
+
+// GET /api/hospitals/data-sources/download (Public - ODbL 1.0 derived dataset stream, strict allowlist)
+router.get('/data-sources/download', generalLimiter, async (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="pulse-osm-derived-facilities-v1.jsonl"');
+  res.setHeader('X-Data-License', 'ODbL-1.0');
+  res.setHeader('X-Data-Attribution', 'OpenStreetMap contributors');
+
+  try {
+    let lastId = '';
+    while (true) {
+      const rows: any[] = await prisma.$queryRawUnsafe(
+        `SELECT sl.id AS link_id, sl."externalSourceId", sl."osmType", sl.source, sl."sourceLicense", sl."observedAt",
+                h.name, h.address, h.latitude, h.longitude, h."facilityType"
+         FROM "HospitalSourceLink" sl
+         JOIN "Hospital" h ON h.id = sl."hospitalId"
+         WHERE h."isExcludedFromSearch" = false
+           AND sl.source = 'OSM_GEOFABRIK_INDIA'
+           AND sl.id > $1
+         ORDER BY sl.id ASC
+         LIMIT 2000`,
+        lastId
+      );
+      if (!rows.length) break;
+      lastId = rows[rows.length - 1].link_id;
+      let chunk = '';
+      for (const r of rows) {
+        chunk += JSON.stringify({
+          externalSourceId: r.externalSourceId,
+          osmType: r.osmType,
+          name: r.name,
+          address: r.address,
+          latitude: r.latitude,
+          longitude: r.longitude,
+          facilityType: r.facilityType || null,
+          source: r.source,
+          sourceLicense: r.sourceLicense,
+          observedAt: r.observedAt,
+        }) + '\n';
+      }
+      if (!res.write(chunk)) {
+        await new Promise<void>((resolve) => res.once('drain', resolve));
+      }
+    }
+    return res.end();
+  } catch (err) {
+    console.error('ODbL public export stream error:', err);
+    if (!res.headersSent) {
+      return res.status(500).json({ message: 'Error exporting public OSM-derived dataset.' });
+    }
+    return res.end();
+  }
+});
+
 // GET /api/hospitals/:id (Public - single hospital metrics)
 router.get('/:id', async (req: Request, res: Response) => {
   const { id } = req.params;
@@ -668,7 +751,9 @@ router.get('/:id', async (req: Request, res: Response) => {
       return res.status(404).json({ message: 'Hospital clinic not found.' });
     }
 
-    const detailReviewAggMap = await fetchReviewAggregates([hospital.id]);
+    const detailReviewAggMap = Number(hospital.reviewCount || 0) > 0
+      ? await fetchReviewAggregates([hospital.id])
+      : new Map<string, { count: number; avg: number | null }>();
     const enriched = enrichHospitalRecord(hospital, detailReviewAggMap);
 
     let targetSpecialty = specialty as string;
