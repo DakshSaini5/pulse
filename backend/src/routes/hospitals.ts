@@ -57,7 +57,7 @@ function buildV23Classification(h: any) {
   } else if (!tags.emergency && h.emergencyStatus === 'NONE') {
     tags.emergency = 'no';
   }
-  return classifyFacilityV23({
+  const base = classifyFacilityV23({
     name: h.name || '',
     tags,
     emergencyVerified: Boolean(h.emergencyVerified),
@@ -65,6 +65,72 @@ function buildV23Classification(h: any) {
     emergencyVerificationCurrent: h.emergencyStatus === 'VERIFIED_24X7',
     emergencyStatus: h.emergencyStatus || null,
   });
+
+  // Merge accepted persistent HospitalFieldEvidence claims (never let REJECTED/UNKNOWN enter!)
+  const feRows: any[] = Array.isArray(h.fieldEvidence) ? h.fieldEvidence : [];
+  if (feRows.length === 0) return base;
+
+  const specSet = new Set(base.specialties);
+  const diagSet = new Set(base.diagnostics);
+  const procSet = new Set(base.procedures);
+  const mergedClaims = [...base.claims];
+  let anyVerifiedClaim = false;
+  let anySourceReportedClaim = false;
+
+  for (const row of feRows) {
+    if (!row || typeof row.fieldName !== 'string' || !row.fieldName.startsWith('claim:')) continue;
+    if (row.status !== 'ACTIVE' && row.status !== 'STAGING') continue;
+    if (row.trustLevel !== 'SOURCE_REPORTED' && row.trustLevel !== 'VERIFIED') continue;
+
+    const parts = row.fieldName.split(':');
+    const dim = parts[1];
+    const value = parts.slice(2).join(':').trim();
+    if (!value) continue;
+
+    let sourceUrl = '';
+    let excerpt = '';
+    try {
+      const parsed = row.fieldValue ? JSON.parse(row.fieldValue) : null;
+      if (parsed && typeof parsed === 'object') {
+        sourceUrl = typeof parsed.sourceUrl === 'string' ? parsed.sourceUrl : '';
+        excerpt = typeof parsed.excerpt === 'string' ? parsed.excerpt : '';
+      }
+    } catch {
+      // ignore non-JSON fieldValue
+    }
+
+    const claimStatus = row.trustLevel === 'VERIFIED' ? 'VERIFIED' : 'SOURCE_REPORTED';
+    if (claimStatus === 'VERIFIED') anyVerifiedClaim = true;
+    else anySourceReportedClaim = true;
+
+    if (dim === 'specialty') specSet.add(value);
+    else if (dim === 'diagnostic') diagSet.add(value);
+    else if (dim === 'procedure') procSet.add(value);
+
+    mergedClaims.push({
+      dimension: (dim === 'diagnostic' || dim === 'procedure' || dim === 'specialty' ? dim : 'specialty') as any,
+      value,
+      status: claimStatus,
+      source: sourceUrl || row.source || 'OFFICIAL_WEBSITE',
+      ...(excerpt ? { excerpt } : {}),
+    } as any);
+  }
+
+  const allClaimsVerified = mergedClaims.length > 0 && mergedClaims.every((c) => c.status === 'VERIFIED');
+  return {
+    ...base,
+    specialties: [...specSet],
+    diagnostics: [...diagSet],
+    procedures: [...procSet],
+    claims: mergedClaims,
+    evidenceStatus: allClaimsVerified
+      ? ('VERIFIED' as const)
+      : anyVerifiedClaim
+        ? ('PARTIALLY_VERIFIED' as const)
+        : anySourceReportedClaim
+          ? ('SOURCE_REPORTED' as const)
+          : base.evidenceStatus,
+  };
 }
 
 function buildV23CandidateTerms(qi: QueryInterpretation, rawQuery: string): string[] {
@@ -323,6 +389,37 @@ router.get('/', generalLimiter, optionalAuthenticateToken, async (req: Authentic
       }
       for (const sp of v23QueryIntent.specialties) {
         orConds.push({ specialties: { some: { specialty: { name: { equals: sp, mode: 'insensitive' } } } } });
+        orConds.push({
+          fieldEvidence: {
+            some: {
+              status: { in: ['ACTIVE', 'STAGING'] },
+              trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
+              fieldName: { equals: `claim:specialty:${sp}`, mode: 'insensitive' },
+            },
+          },
+        });
+      }
+      for (const dg of v23QueryIntent.diagnostics) {
+        orConds.push({
+          fieldEvidence: {
+            some: {
+              status: { in: ['ACTIVE', 'STAGING'] },
+              trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
+              fieldName: { equals: `claim:diagnostic:${dg}`, mode: 'insensitive' },
+            },
+          },
+        });
+      }
+      for (const pr of v23QueryIntent.procedures) {
+        orConds.push({
+          fieldEvidence: {
+            some: {
+              status: { in: ['ACTIVE', 'STAGING'] },
+              trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
+              fieldName: { equals: `claim:procedure:${pr}`, mode: 'insensitive' },
+            },
+          },
+        });
       }
       if (orConds.length > 0) {
         andConditions.push({ OR: orConds });
@@ -460,6 +557,25 @@ router.get('/', generalLimiter, optionalAuthenticateToken, async (req: Authentic
             },
           },
         },
+        ...(v23Enabled
+          ? {
+              fieldEvidence: {
+                where: {
+                  status: { in: ['ACTIVE', 'STAGING'] },
+                  trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
+                  fieldName: { startsWith: 'claim:' },
+                },
+                select: {
+                  fieldName: true,
+                  fieldValue: true,
+                  source: true,
+                  trustLevel: true,
+                  status: true,
+                  observedAt: true,
+                },
+              },
+            }
+          : {}),
       },
     });
     const dbDur = Date.now() - dbStart;
@@ -548,10 +664,26 @@ router.get('/', generalLimiter, optionalAuthenticateToken, async (req: Authentic
           if (qi.specialties.length > 0 && !qi.specialties.some((sp) => v23.specialties.includes(sp)) && !(rawWordBoundaryRe && rawWordBoundaryRe.test(h.name || ''))) {
             return null;
           }
+          // Evidence-aware 4-tier ranking: VERIFIED (+30) > SOURCE_REPORTED (+20) > NAME_INFERRED proc/diag (+15) > NAME_INFERRED spec (+8)
+          const wantedValues = new Set([...qi.specialties, ...qi.diagnostics, ...qi.procedures].map((x) => x.toLowerCase()));
+          const hasVerifiedMatch = v23.claims.some(
+            (c: any) => c.status === 'VERIFIED' && wantedValues.has(String(c.value || '').toLowerCase())
+          );
+          const hasSourceReportedMatch = v23.claims.some(
+            (c: any) => c.status === 'SOURCE_REPORTED' && wantedValues.has(String(c.value || '').toLowerCase())
+          );
           const matchedProcOrDiag =
             qi.procedures.some((pr) => v23.procedures.includes(pr)) ||
             qi.diagnostics.some((dg) => v23.diagnostics.includes(dg));
-          const boost = matchedProcOrDiag ? 15 : qi.specialties.some((sp) => v23.specialties.includes(sp)) ? 8 : 0;
+          const boost = hasVerifiedMatch
+            ? 30
+            : hasSourceReportedMatch
+              ? 20
+              : matchedProcOrDiag
+                ? 15
+                : qi.specialties.some((sp) => v23.specialties.includes(sp))
+                  ? 8
+                  : 0;
           return {
             ...h,
             recommendationScore: (h.recommendationScore || 0) + boost,
@@ -574,17 +706,29 @@ router.get('/', generalLimiter, optionalAuthenticateToken, async (req: Authentic
     }
 
     if (sortMode === 'distance') {
-      scored.sort((a: any, b: any) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
+      scored.sort((a: any, b: any) => {
+        const d = (a.distance ?? Infinity) - (b.distance ?? Infinity);
+        if (d !== 0) return d;
+        return String(a.id).localeCompare(String(b.id));
+      });
     } else if (sortMode === 'rating') {
       scored.sort((a: any, b: any) => {
         if ((b.reviewCount > 0 ? 1 : 0) !== (a.reviewCount > 0 ? 1 : 0)) {
           return (b.reviewCount > 0 ? 1 : 0) - (a.reviewCount > 0 ? 1 : 0);
         }
         if (b.rating !== a.rating) return b.rating - a.rating;
-        return (a.distance ?? Infinity) - (b.distance ?? Infinity);
+        const d = (a.distance ?? Infinity) - (b.distance ?? Infinity);
+        if (d !== 0) return d;
+        return String(a.id).localeCompare(String(b.id));
       });
     } else {
-      scored.sort((a: any, b: any) => b.recommendationScore - a.recommendationScore);
+      scored.sort((a: any, b: any) => {
+        const s = b.recommendationScore - a.recommendationScore;
+        if (s !== 0) return s;
+        const d = (a.distance ?? Infinity) - (b.distance ?? Infinity);
+        if (d !== 0) return d;
+        return String(a.id).localeCompare(String(b.id));
+      });
     }
 
     // Apply pagination after scoring and filtering
@@ -687,6 +831,25 @@ router.get('/compare', optionalAuthenticateToken, async (req: AuthenticatedReque
             specialty: true,
           },
         },
+        ...(isV2ClassificationEnabledForRequest(req)
+          ? {
+              fieldEvidence: {
+                where: {
+                  status: { in: ['ACTIVE', 'STAGING'] },
+                  trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
+                  fieldName: { startsWith: 'claim:' },
+                },
+                select: {
+                  fieldName: true,
+                  fieldValue: true,
+                  source: true,
+                  trustLevel: true,
+                  status: true,
+                  observedAt: true,
+                },
+              },
+            }
+          : {}),
       },
     });
 
@@ -922,6 +1085,25 @@ router.get('/:id', optionalAuthenticateToken, async (req: AuthenticatedRequest, 
             specialty: true,
           },
         },
+        ...(isV2ClassificationEnabledForRequest(req)
+          ? {
+              fieldEvidence: {
+                where: {
+                  status: { in: ['ACTIVE', 'STAGING'] },
+                  trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
+                  fieldName: { startsWith: 'claim:' },
+                },
+                select: {
+                  fieldName: true,
+                  fieldValue: true,
+                  source: true,
+                  trustLevel: true,
+                  status: true,
+                  observedAt: true,
+                },
+              },
+            }
+          : {}),
       },
     });
 
