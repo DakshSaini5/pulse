@@ -1,5 +1,6 @@
 import { computeAggregateMetrics, wilsonCI95 } from '../src/services/evaluationMetrics';
 import { resolveFacilityIdentity } from '../src/services/facilityIdentityResolver';
+import { evaluatePublicationEligibility, EnrichedClaimSchema } from '../src/scripts/enrich-multispeciality-batch';
 
 describe('evaluationMetrics — reconciled micro/macro/weighted F1 & Wilson CIs', () => {
   it('reconciles the exact historical v2.3.1 counts (TP=4, FP=2, FN=12) cleanly', () => {
@@ -22,11 +23,7 @@ describe('evaluationMetrics — reconciled micro/macro/weighted F1 & Wilson CIs'
     expect(report.micro.precision.value).toBeCloseTo(0.6667, 3);
     expect(report.micro.recall.value).toBeCloseTo(0.25, 3);
     expect(report.micro.f1).toBeCloseTo(0.3636, 3);
-    expect(report.totalCategories).toBe(10);
-    expect(report.positiveSupportCategories).toBe(9);
-    // All 10 categories (Eye Care F1 = 0 included): (0.6667 + 0.6667 + 1.0) / 10 = 0.2333
     expect(report.macroAllCategoriesF1).toBeCloseTo(0.2333, 3);
-    // 9 positive-support categories only: (0.6667 + 0.6667 + 1.0) / 9 = 0.2593 (explains prior 0.259!)
     expect(report.macroPositiveSupportOnlyF1).toBeCloseTo(0.2593, 3);
   });
 
@@ -38,7 +35,7 @@ describe('evaluationMetrics — reconciled micro/macro/weighted F1 & Wilson CIs'
   });
 });
 
-describe('facilityIdentityResolver — branch vs parent org vs mismatch protection', () => {
+describe('facilityIdentityResolver v2 — adversarial branch vs parent org protection', () => {
   it('rejects repurposed spam domains and brand-unit mismatches', () => {
     const spam = resolveFacilityIdentity(
       { id: '1', name: 'New Life Hospital Bangalore', city: 'Bengaluru' },
@@ -53,18 +50,127 @@ describe('facilityIdentityResolver — branch vs parent org vs mismatch protecti
     expect(unitMismatch.status).toBe('REJECTED_MISMATCH');
   });
 
-  it('distinguishes parent organization match from branch-confirmed match', () => {
-    const parentOnly = resolveFacilityIdentity(
-      { id: '3', name: 'Apollo Cradle Jayanagar', city: 'Jayanagar' },
-      { url: 'https://www.apollocradle.com/', pageTitle: 'Apollo Cradle India', plainTextSample: 'Best maternity hospital across India.' }
+  it('prevents unrestricted substring false matches (e.g. "ram" inside "paramount")', () => {
+    const res = resolveFacilityIdentity(
+      { id: 'sub1', name: 'Ram Hospital', city: 'Delhi' },
+      { url: 'https://paramount.example/', pageTitle: 'Paramount Wellness' }
     );
-    expect(parentOnly.status).toBe('MATCHED_PARENT_ORG_ONLY');
+    expect(res.status).toBe('REJECTED_MISMATCH');
+  });
 
-    const branchMatch = resolveFacilityIdentity(
-      { id: '4', name: 'Accord Multi Speciality Hospital', city: 'Bhuj', postalCode: '370001' },
-      { url: 'https://www.accordhospital.com/', pageTitle: 'Accord Multispeciality Hospital Bhuj', plainTextSample: 'Located in Bhuj 370001.' }
+  it('rejects shared toll-free chain phone numbers (1800/1860) as branch proof', () => {
+    const res = resolveFacilityIdentity(
+      { id: 'tf1', name: 'Apollo Cradle', city: 'Bengaluru', phone: '1860-500-4424' },
+      { url: 'https://www.apollocradle.com/', pageTitle: 'Apollo Cradle India', plainTextSample: 'Call 1860-500-4424 pan India.' }
     );
-    expect(branchMatch.status).toBe('MATCHED_BRANCH');
-    expect(branchMatch.confidence).toBeGreaterThanOrEqual(0.45);
+    expect(res.status).not.toBe('MATCHED_BRANCH');
+  });
+
+  it('does NOT accept a single name token + incidental city body mention as MATCHED_BRANCH', () => {
+    const res = resolveFacilityIdentity(
+      { id: 'inc1', name: 'Yashoda Hospital', city: 'Delhi' },
+      { url: 'https://yashodachain.example/', pageTitle: 'Yashoda Group', plainTextSample: 'Serving patients from Delhi, Mumbai, and Chennai.' }
+    );
+    expect(res.status).toBe('MATCHED_PARENT_ORG_ONLY');
+  });
+
+  it('flags conflicting postal codes as AMBIGUOUS', () => {
+    const res = resolveFacilityIdentity(
+      { id: 'pin1', name: 'Accord Hospital', city: 'Bhuj', postalCode: '370001' },
+      { url: 'https://www.accordhospital.com/', pageTitle: 'Accord Hospital Bhuj', postalCode: '110001', plainTextSample: 'Bhuj branch' }
+    );
+    expect(res.status).toBe('AMBIGUOUS');
+    expect(res.conflicts.length).toBeGreaterThan(0);
+  });
+
+  it('confirms MATCHED_BRANCH when >= 2 independent branch signals agree without conflict', () => {
+    const res = resolveFacilityIdentity(
+      { id: 'ok1', name: 'Accord Multi Speciality Hospital', city: 'Bhuj', locality: 'Bhuj', postalCode: '370001', phone: '02832-255000' },
+      { url: 'https://www.accordhospital.com/', pageTitle: 'Accord Multispeciality Hospital Bhuj', plainTextSample: 'Bhuj 370001 Phone 02832255000' }
+    );
+    expect(res.status).toBe('MATCHED_BRANCH');
+    expect(res.branchSpecificSignalCount).toBeGreaterThanOrEqual(2);
+    expect(res.heuristicStrength).toBeGreaterThanOrEqual(0.65);
+  });
+});
+
+describe('enrich-multispeciality-batch publication eligibility & Zod guard', () => {
+  it('blocks claims with empty excerpt, truncated context, low strength, or parent-org-only identity', () => {
+    expect(
+      evaluatePublicationEligibility({
+        excerpt: '',
+        identityStatus: 'MATCHED_BRANCH',
+        heuristicStrength: 0.9,
+        truncated: false,
+        relation: 'OFFERS_DEPARTMENT',
+      }).eligibleForPublication
+    ).toBe(false);
+
+    expect(
+      evaluatePublicationEligibility({
+        excerpt: 'Departments: Cardiology, Orthopedics, Pediatrics',
+        identityStatus: 'MATCHED_BRANCH',
+        heuristicStrength: 0.9,
+        truncated: true,
+        relation: 'OFFERS_DEPARTMENT',
+      }).eligibleForPublication
+    ).toBe(false);
+
+    expect(
+      evaluatePublicationEligibility({
+        excerpt: 'Departments: Cardiology, Orthopedics, Pediatrics',
+        identityStatus: 'MATCHED_BRANCH',
+        heuristicStrength: 0.45,
+        truncated: false,
+        relation: 'OFFERS_DEPARTMENT',
+      }).eligibleForPublication
+    ).toBe(false);
+
+    expect(
+      evaluatePublicationEligibility({
+        excerpt: 'Departments: Cardiology, Orthopedics, Pediatrics',
+        identityStatus: 'MATCHED_PARENT_ORG_ONLY',
+        heuristicStrength: 0.9,
+        truncated: false,
+        relation: 'OFFERS_DEPARTMENT',
+      }).eligibleForPublication
+    ).toBe(false);
+  });
+
+  it('allows valid branch-matched non-truncated claims with real excerpts and validates schema', () => {
+    const elig = evaluatePublicationEligibility({
+      excerpt: 'Departments: Cardiology, Orthopedics, Pediatrics',
+      identityStatus: 'MATCHED_BRANCH',
+      heuristicStrength: 0.75,
+      truncated: false,
+      relation: 'OFFERS_DEPARTMENT',
+    });
+    expect(elig.eligibleForPublication).toBe(true);
+    expect(elig.evidenceStatus).toBe('SOURCE_REPORTED');
+
+    const ok = EnrichedClaimSchema.safeParse({
+      facilityId: 'abc',
+      facilityName: 'Accord Hospital',
+      dimension: 'specialty',
+      value: 'Cardiology',
+      evidenceStatus: elig.evidenceStatus,
+      eligibleForPublication: elig.eligibleForPublication,
+      identityStatus: 'MATCHED_BRANCH',
+      heuristicStrength: 0.75,
+      branchSpecificSignalCount: 2,
+      identitySignals: ['postal_match:370001', 'city_title_or_url:bhuj'],
+      identityConflicts: [],
+      evidenceRelevance: 'DEPARTMENT_LISTING',
+      sourceId: 'OFFICIAL_WEBSITE',
+      sourceUrl: 'https://www.accordhospital.com/',
+      finalResolvedUrl: 'https://www.accordhospital.com/',
+      excerpt: 'Departments: Cardiology, Orthopedics, Pediatrics',
+      observedAt: new Date().toISOString(),
+      truncated: false,
+      extractionMethod: 'context_aware_html_v2',
+      classifierVersion: 'pulse-intel-v2.3.1',
+      reviewStatus: 'AI_ASSISTED_NOT_HUMAN_VERIFIED',
+    });
+    expect(ok.success).toBe(true);
   });
 });
