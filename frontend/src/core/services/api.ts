@@ -24,6 +24,7 @@ const SENSITIVE_LEGACY_KEYS = [
 ] as const;
 
 let inMemoryAccessToken: string | null = null;
+let inMemoryRefreshToken: string | null = null;
 let inMemoryUser: any | null = null;
 let authGeneration = 0;
 let bootstrapPromise: Promise<any | null> | null = null;
@@ -101,10 +102,16 @@ async function getNativeRefreshTokenResult(): Promise<NativeRefreshTokenResult> 
       return { status: 'FOUND', token: secureVal };
     }
 
+    if (inMemoryRefreshToken) {
+      diagLog('auth.storage_result', { status: 'FOUND', source: 'memory_fallback' });
+      return { status: 'FOUND', token: inMemoryRefreshToken };
+    }
+
     // One-time migration from legacy plaintext @capacitor/preferences on native devices
     const prefResult = await Preferences.get({ key: 'pulse_refresh_token' }).catch(() => ({ value: null }));
     if (prefResult?.value) {
-      await SecureStorage.setItem('pulse_refresh_token', prefResult.value);
+      inMemoryRefreshToken = prefResult.value;
+      await SecureStorage.setItem('pulse_refresh_token', prefResult.value).catch(() => {});
       await Preferences.remove({ key: 'pulse_refresh_token' }).catch(() => {});
       try { localStorage.removeItem('pulse_refresh_token'); } catch {}
       diagLog('auth.storage_result', { status: 'FOUND', migrated: 'preferences' });
@@ -116,7 +123,8 @@ async function getNativeRefreshTokenResult(): Promise<NativeRefreshTokenResult> 
       try { return localStorage.getItem('pulse_refresh_token'); } catch { return null; }
     })();
     if (legacy) {
-      await SecureStorage.setItem('pulse_refresh_token', legacy);
+      inMemoryRefreshToken = legacy;
+      await SecureStorage.setItem('pulse_refresh_token', legacy).catch(() => {});
       try { localStorage.removeItem('pulse_refresh_token'); } catch {}
       diagLog('auth.storage_result', { status: 'FOUND', migrated: 'localStorage' });
       return { status: 'FOUND', token: legacy };
@@ -141,20 +149,34 @@ async function setNativeRefreshToken(token: string | null): Promise<void> {
   await ensureNativeSecureStorageConfigured();
   try {
     if (token) {
-      await SecureStorage.setItem('pulse_refresh_token', token);
+      try {
+        await SecureStorage.setItem('pulse_refresh_token', token);
+      } catch {
+        // One bounded retry for transient Android Keystore hiccup
+        await SecureStorage.setItem('pulse_refresh_token', token);
+      }
+      inMemoryRefreshToken = null;
       await Preferences.remove({ key: 'pulse_refresh_token' }).catch(() => {});
     } else {
+      inMemoryRefreshToken = null;
       await SecureStorage.removeItem('pulse_refresh_token');
     }
-  } catch {
-    // Never fall back to plaintext storage on error
+  } catch (err: any) {
+    const code = String(err?.code || err?.name || 'KEYSTORE_WRITE_ERROR');
+    diagLog('auth.storage_write_error', { code });
+    // Keep rotated token in memory ONLY when SecureStorage write failed so the live
+    // session never re-sends a stale already-rotated refresh token.
+    // Never fall back to plaintext storage on error.
+    inMemoryRefreshToken = token;
   }
 }
 
 export async function clearAllSensitiveStorage(): Promise<void> {
   authGeneration += 1;
   inMemoryAccessToken = null;
+  inMemoryRefreshToken = null;
   inMemoryUser = null;
+  delete api.defaults.headers.common['Authorization'];
   clearSensitiveLocalStorage();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('pulse:auth-cleared'));
@@ -345,10 +367,15 @@ api.interceptors.response.use(
       isRefreshing = true;
 
       try {
+        const genAtStart = authGeneration;
         const refreshed = await refreshSessionSingleFlight();
 
         if (!refreshed?.token) {
           processQueue(error, null);
+          // Do NOT wipe a newly established session if authGeneration changed while refresh was in flight!
+          if (genAtStart !== authGeneration) {
+            return Promise.reject(error);
+          }
           await clearAllSensitiveStorage();
           handleSessionExpiredRedirect();
           return Promise.reject(error);
@@ -604,6 +631,7 @@ export const authAPI = {
       authGeneration += 1;
       inMemoryAccessToken = res.data.token;
       inMemoryUser = res.data.user || null;
+      api.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
       if (Capacitor.isNativePlatform() && res.data.refreshToken) {
         await setNativeRefreshToken(res.data.refreshToken);
       }
@@ -621,6 +649,7 @@ export const authAPI = {
       authGeneration += 1;
       inMemoryAccessToken = res.data.token;
       inMemoryUser = res.data.user || null;
+      api.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
       if (Capacitor.isNativePlatform() && res.data.refreshToken) {
         await setNativeRefreshToken(res.data.refreshToken);
       }
@@ -634,6 +663,7 @@ export const authAPI = {
       authGeneration += 1;
       inMemoryAccessToken = res.data.token;
       inMemoryUser = res.data.user || null;
+      api.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
       if (Capacitor.isNativePlatform() && res.data.refreshToken) {
         await setNativeRefreshToken(res.data.refreshToken);
       }
@@ -729,12 +759,14 @@ export const authAPI = {
   },
   logout: async () => {
     const token = inMemoryAccessToken;
+    const nativeRefresh = inMemoryRefreshToken || (Capacitor.isNativePlatform() ? await getNativeRefreshToken() : null);
     authGeneration += 1;
     inMemoryAccessToken = null;
+    inMemoryRefreshToken = null;
     inMemoryUser = null;
+    delete api.defaults.headers.common['Authorization'];
     try {
       const isNative = Capacitor.isNativePlatform();
-      const nativeRefresh = isNative ? await getNativeRefreshToken() : null;
       await axios.post(
         `${api.defaults.baseURL}/api/auth/logout`,
         nativeRefresh ? { refreshToken: nativeRefresh } : {},

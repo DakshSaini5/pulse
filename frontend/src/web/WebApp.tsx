@@ -120,13 +120,30 @@ const NativeHandler: React.FC = () => {
 
 // Guard Route for Registered Users
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, loading } = useAuth();
+  const { user, authStatus, loading, retrySessionRestore } = useAuth();
   
   if (loading) {
     diagLog('guard.protected_loading_spinner', { count: diagCount('guard.spinner') });
     return (
       <div className="min-h-[60vh] flex items-center justify-center bg-transparent">
         <div className="w-12 h-12 rounded-full border-4 border-slate-200 dark:border-slate-800 border-t-primary animate-spin" />
+      </div>
+    );
+  }
+
+  if (!user && authStatus === 'transient_unavailable') {
+    return (
+      <div className="min-h-[60vh] flex flex-col items-center justify-center gap-4 px-6 text-center">
+        <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+          Reconnecting your session…
+        </p>
+        <button
+          type="button"
+          onClick={() => { retrySessionRestore(); }}
+          className="px-4 py-2 rounded-lg bg-[#1A3BAA] hover:bg-[#142E86] text-white text-sm font-semibold transition-colors"
+        >
+          Retry
+        </button>
       </div>
     );
   }

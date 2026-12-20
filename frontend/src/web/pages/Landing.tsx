@@ -31,7 +31,7 @@ const toTitleCase = (str: string): string => {
 };
 
 export const Landing: React.FC = () => {
-  const { user, loading } = useAuth();
+  const { user, authStatus, loading } = useAuth();
   const navigate = useNavigate();
   const [contacts, setContacts] = useState<EmergencyContact[]>([]);
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
@@ -655,9 +655,9 @@ export const Landing: React.FC = () => {
   }
 
   // ==========================================
-  // SESSION HYDRATION GUARD (Android APK only)
+  // SESSION HYDRATION / RECOVERY GUARD (Android APK only)
   // ==========================================
-  if (isNativeApp && loading) {
+  if (isNativeApp && (loading || authStatus === 'transient_unavailable')) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center bg-transparent">
         <div className="w-10 h-10 rounded-full border-4 border-slate-200 dark:border-slate-800 border-t-primary animate-spin" />

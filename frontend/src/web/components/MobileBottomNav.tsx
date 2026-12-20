@@ -4,15 +4,17 @@ import { Home, Search, FileText, ArrowLeftRight, User } from 'lucide-react';
 import { useAuth } from '@core/context/AuthContext';
 
 export const MobileBottomNav: React.FC = () => {
-  const { user } = useAuth();
+  const { user, authStatus } = useAuth();
   const location = useLocation();
+  const accountIsActiveOrRecovering =
+    Boolean(user) || authStatus === 'hydrating' || authStatus === 'transient_unavailable';
 
   const navTabs = [
     { label: 'Home', path: '/', icon: Home },
     { label: 'Hospitals', path: '/search', icon: Search },
     { label: 'Reports', path: '/reports', icon: FileText },
     { label: 'Compare', path: '/compare', icon: ArrowLeftRight },
-    { label: 'Account', path: user ? '/profile' : '/login', icon: User },
+    { label: 'Account', path: accountIsActiveOrRecovering ? '/profile' : '/login', icon: User },
   ];
 
   const isActive = (path: string) => {
