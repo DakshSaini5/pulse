@@ -1,5 +1,6 @@
 import { buildHospitalGoogleSearchUrl, hasGenuinePulseRating, isGenericAddress } from './hospitalLinks';
 import { getHospitalLocality } from './utils';
+import { formatDistance, formatRating } from './safeFormat';
 
 export type CanonicalEmergencyStatus =
   | 'VERIFIED_24X7'
@@ -114,10 +115,11 @@ export function getRatingPresentation(hospital: {
 } {
   const hasRating = hasGenuinePulseRating(hospital);
   const count = typeof hospital.reviewCount === 'number' ? hospital.reviewCount : 0;
+  const ratingText = formatRating(hospital.rating, '');
   return {
     hasRating,
-    displayText: hasRating && typeof hospital.rating === 'number'
-      ? `Pulse rating ${hospital.rating.toFixed(1)}${count > 0 ? ` (${count})` : ''}`
+    displayText: hasRating && ratingText
+      ? `Pulse rating ${ratingText}${count > 0 ? ` (${count})` : ''}`
       : 'Not yet rated on Pulse',
     fallbackLabel: 'Search rating on Google',
     fallbackUrl: buildHospitalGoogleSearchUrl(hospital.name, hospital.address, 'reviews and rating'),
@@ -138,10 +140,11 @@ export function getAddressPresentation(hospital: { address?: string | null }): {
 }
 
 export function getDistancePresentation(distance?: number | null, hasUsableLocation = true): string | null {
-  if (!hasUsableLocation || typeof distance !== 'number' || !Number.isFinite(distance) || distance < 0) {
+  if (!hasUsableLocation) {
     return null;
   }
-  return `${distance.toFixed(1)} km`;
+  const formatted = formatDistance(distance, '');
+  return formatted || null;
 }
 
 export function getConsultationFeePresentation(spec: {

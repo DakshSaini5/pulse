@@ -1,16 +1,17 @@
 import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import { getHospitalLocality } from '@core/utils/utils';
+import { formatCoordinate, formatRating, isValidCoordPair } from '@core/utils/safeFormat';
 
 interface HospitalPin {
   id: string;
   name: string;
-  address?: string;
-  latitude: number;
-  longitude: number;
-  rating: number;
-  reviewCount?: number;
-  recommendationScore: number;
+  address?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  rating?: number | null;
+  reviewCount?: number | null;
+  recommendationScore?: number | null;
 }
 
 interface MapProps {
@@ -18,9 +19,11 @@ interface MapProps {
   selectedHospitalId?: string;
   onSelectHospital: (id: string) => void;
   onViewDetails?: (id: string) => void;
-  userLat?: number;
-  userLng?: number;
+  userLat?: number | null;
+  userLng?: number | null;
 }
+
+const DEFAULT_INDIA_CENTER: [number, number] = [22.5937, 78.9629];
 
 // BUG-15 FIX: map tile URLs per style key saved in localStorage
 const TILE_LAYERS: Record<string, { url: string; attribution: string }> = {
@@ -43,13 +46,17 @@ export const Map: React.FC<MapProps> = ({
   selectedHospitalId, 
   onSelectHospital,
   onViewDetails,
-  userLat = 28.6139,
-  userLng = 77.2090
+  userLat,
+  userLng
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markersGroupRef = useRef<L.LayerGroup | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+
+  const hasValidUserCoords = isValidCoordPair(userLat, userLng);
+  const safeUserLat = hasValidUserCoords ? (userLat as number) : null;
+  const safeUserLng = hasValidUserCoords ? (userLng as number) : null;
 
   useEffect(() => {
     if (!mapContainerRef.current) return;
@@ -60,9 +67,14 @@ export const Map: React.FC<MapProps> = ({
 
     // Instantiate map if not already present
     if (!mapInstanceRef.current) {
+      const initialCenter: [number, number] =
+        safeUserLat !== null && safeUserLng !== null
+          ? [safeUserLat, safeUserLng]
+          : DEFAULT_INDIA_CENTER;
+      const initialZoom = safeUserLat !== null && safeUserLng !== null ? 12 : 5;
       mapInstanceRef.current = L.map(mapContainerRef.current, {
-        center: [userLat, userLng],
-        zoom: 12,
+        center: initialCenter,
+        zoom: initialZoom,
         zoomControl: true,
       });
 
@@ -106,25 +118,37 @@ export const Map: React.FC<MapProps> = ({
     const activeIcon = makePinIcon('#142E86', 36);     // Darker Pulse Blue selected pin (no red)
     const userIcon = makePinIcon('#16a34a', 28);       // Green user location pin
 
-    // Add user coordinate marker
-    L.marker([userLat, userLng], { icon: userIcon })
-      .bindPopup('<strong style="font-family:Inter,sans-serif; color:#16a34a; font-size:14px;">Your location</strong>')
-      .addTo(group);
+    // Add user coordinate marker only when valid coordinates are available
+    if (safeUserLat !== null && safeUserLng !== null) {
+      L.marker([safeUserLat, safeUserLng], { icon: userIcon })
+        .bindPopup('<strong style="font-family:Inter,sans-serif; color:#16a34a; font-size:14px;">Your location</strong>')
+        .addTo(group);
+    }
 
-    // Plot hospital markers
-    hospitals.forEach((hosp) => {
+    // Plot hospital markers safely (skip any record with invalid coordinates)
+    const safeHospitals = Array.isArray(hospitals) ? hospitals : [];
+    let firstValidCenter: [number, number] | null = null;
+    safeHospitals.forEach((hosp) => {
+      if (!hosp || !isValidCoordPair(hosp.latitude, hosp.longitude)) return;
+      const hospLat = hosp.latitude as number;
+      const hospLng = hosp.longitude as number;
+      if (!firstValidCenter) {
+        firstValidCenter = [hospLat, hospLng];
+      }
       const isSelected = hosp.id === selectedHospitalId;
-      const marker = L.marker([hosp.latitude, hosp.longitude], {
+      const marker = L.marker([hospLat, hospLng], {
         icon: isSelected ? activeIcon : defaultIcon
       });
 
       const locality = hosp.address ? getHospitalLocality(hosp.address) || hosp.address : '';
+      const hasValidRating = (hosp.reviewCount ?? 0) > 0 && typeof hosp.rating === 'number' && Number.isFinite(hosp.rating) && hosp.rating > 0;
+      const ratingLabel = hasValidRating ? formatRating(hosp.rating, '') : '';
 
       marker.bindPopup(`
         <div style="font-family:Inter,sans-serif; padding:4px; min-width:180px;">
           <h4 style="margin:0 0 2px 0; font-size:15px; font-weight:700; color:#111827;">${hosp.name}</h4>
           ${locality ? `<p style="margin:0 0 4px 0; font-size:13px; color:#6B7280;">📍 ${locality}</p>` : ''}
-          ${(hosp.reviewCount ?? 0) > 0 && hosp.rating > 0 ? `<p style="margin:0 0 6px 0; font-size:14px; color:#4B5563;">⭐ Pulse rating ${hosp.rating.toFixed(1)} (${hosp.reviewCount})</p>` : ''}
+          ${ratingLabel ? `<p style="margin:0 0 6px 0; font-size:14px; color:#4B5563;">⭐ Pulse rating ${ratingLabel} (${hosp.reviewCount})</p>` : ''}
           <button id="btn-${hosp.id}" style="background:#1A3BAA; color:#fff; border:none; border-radius:8px; padding:8px 12px; font-size:14px; font-weight:600; cursor:pointer; width:100%; margin-top:6px;">View hospital details</button>
         </div>
       `);
@@ -145,12 +169,19 @@ export const Map: React.FC<MapProps> = ({
       marker.addTo(group);
 
       if (isSelected) {
-        map.setView([hosp.latitude, hosp.longitude], 13);
+        map.setView([hospLat, hospLng], 13);
         marker.openPopup();
       }
     });
 
-  }, [hospitals, selectedHospitalId, userLat, userLng]);
+    if (!selectedHospitalId && safeUserLat === null && safeUserLng === null && firstValidCenter) {
+      map.setView(firstValidCenter, 12);
+    }
+
+  }, [hospitals, selectedHospitalId, safeUserLat, safeUserLng]);
+
+  const formattedLat = formatCoordinate(safeUserLat, 3, { min: -90, max: 90 });
+  const formattedLng = formatCoordinate(safeUserLng, 3, { min: -180, max: 180 });
 
   return (
     <div className="w-full h-full relative rounded-2xl overflow-hidden border border-slate-200 shadow-2xl min-h-[350px]">
@@ -158,7 +189,9 @@ export const Map: React.FC<MapProps> = ({
       
       {/* Coordinates indicator without blur */}
       <div className="absolute bottom-3 left-3 z-[1000] bg-slate-900 border border-slate-700 px-3 py-1.5 rounded-lg text-sm text-slate-300 font-medium">
-        Location: {userLat.toFixed(3)}, {userLng.toFixed(3)}
+        {formattedLat !== null && formattedLng !== null
+          ? `Location: ${formattedLat}, ${formattedLng}`
+          : 'Location unavailable'}
       </div>
     </div>
   );

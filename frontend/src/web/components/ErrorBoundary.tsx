@@ -23,22 +23,15 @@ export class ErrorBoundary extends Component<Props, State> {
     console.error('Uncaught error:', error, errorInfo);
   }
 
-  private handleReset = () => {
-    // Clear potentially corrupted local storage keys
-    localStorage.removeItem('pulse_user');
-    localStorage.removeItem('pulse_token');
-    localStorage.removeItem('pulse_refresh_token');
-    localStorage.removeItem('pulse_chat_cache');
-    localStorage.removeItem('pulse_theme');
-    // Clear all cache storages
-    if ('caches' in window) {
-      caches.keys().then(names => {
-        for (const name of names) {
-          caches.delete(name);
-        }
-      });
-    }
-    // Hard reload the page
+  private handleReload = () => {
+    window.location.reload();
+  };
+
+  private handleTryAgain = () => {
+    this.setState({ hasError: false, error: null });
+  };
+
+  private handleGoHome = () => {
     window.location.href = '/';
   };
 
@@ -58,7 +51,7 @@ export class ErrorBoundary extends Component<Props, State> {
             </h1>
             
             <p className="text-slate-600 dark:text-slate-400 text-sm mb-6 leading-relaxed">
-              Pulse encountered a rendering issue. This is often caused by cached system assets or corrupted session data. Click below to clear your site settings and reload.
+              Pulse ran into an unexpected display error while rendering this screen. Your account session and saved location have not been cleared.
             </p>
 
             {this.state.error && (
@@ -67,15 +60,31 @@ export class ErrorBoundary extends Component<Props, State> {
               </div>
             )}
 
-            <button
-              onClick={this.handleReset}
-              className="w-full py-3 px-4 bg-red-600 hover:bg-red-700 active:bg-red-800 text-white font-medium rounded-xl shadow transition-colors flex items-center justify-center gap-2"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4 animate-spin-slow">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
-              </svg>
-              Clear Cache & Reload App
-            </button>
+            <div className="flex flex-col gap-2.5">
+              <button
+                onClick={this.handleReload}
+                className="w-full py-3 px-4 bg-[#1A3BAA] hover:bg-[#142E86] text-white font-medium rounded-xl shadow transition-colors flex items-center justify-center gap-2"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
+                </svg>
+                Reload App
+              </button>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  onClick={this.handleTryAgain}
+                  className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-xl transition-colors"
+                >
+                  Try Again
+                </button>
+                <button
+                  onClick={this.handleGoHome}
+                  className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-xl transition-colors"
+                >
+                  Go Home
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       );

@@ -9,6 +9,7 @@ import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useUserLocation } from '@core/context/LocationContext';
 import { getHospitalLocality } from '@core/utils/utils';
 import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating } from '@core/utils/hospitalLinks';
+import { formatCoordinate, formatRating } from '@core/utils/safeFormat';
 import EmergencyBadge from '../components/EmergencyBadge';
 
 export const SavedHospitals: React.FC = () => {
@@ -29,8 +30,8 @@ export const SavedHospitals: React.FC = () => {
   const { latitude: ctxLat, longitude: ctxLng, locationStatus, hasUsableLocation } = useUserLocation();
   const lat = hasUsableLocation && typeof ctxLat === 'number' ? ctxLat : undefined;
   const lng = hasUsableLocation && typeof ctxLng === 'number' ? ctxLng : undefined;
-  const latKey = lat !== undefined ? lat.toFixed(3) : 'none';
-  const lngKey = lng !== undefined ? lng.toFixed(3) : 'none';
+  const latKey = formatCoordinate(lat, 3, { min: -90, max: 90 }) ?? 'none';
+  const lngKey = formatCoordinate(lng, 3, { min: -180, max: 180 }) ?? 'none';
 
   const { data: hospitals = [], isLoading: loading } = useQuery<Hospital[]>({
     queryKey: ['account', user?.id, 'savedHospitals', { latKey, lngKey }],
@@ -165,7 +166,7 @@ export const SavedHospitals: React.FC = () => {
                     {hasGenuinePulseRating(hosp) ? (
                       <span className="flex items-center gap-1 text-warning bg-warning/5 border border-warning/10 px-2.5 py-0.5 rounded-xl">
                         <Star className="w-4 h-4 fill-warning text-warning" />
-                        {hosp.rating.toFixed(1)}
+                        {formatRating(hosp.rating)}
                       </span>
                     ) : (
                       <a

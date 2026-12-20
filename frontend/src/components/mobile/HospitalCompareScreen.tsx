@@ -10,6 +10,7 @@ import { PulseNav } from "./PulseNav"
 import { cn } from "@/utils/utils"
 import { useQuery } from "@tanstack/react-query"
 import { hospitalAPI, Hospital } from "@/core/services/api"
+import { formatDistance, formatRating, isFiniteNumber } from "@/core/utils/safeFormat"
 
 interface HospitalCompareScreenProps {
   onTabChange?: (tab: "discover" | "records" | "panic" | "trends" | "compare" | "more") => void
@@ -109,7 +110,7 @@ export function HospitalCompareScreen({ onTabChange, activeScreen, onNavigate, o
               <Sparkles className="size-4 text-primary shrink-0 mt-0.5" />
               <p className="text-xs text-foreground leading-relaxed">
                 <strong>AI Recommendation:</strong>{" "}
-                {compareHospitals[0].recommendationScore > (compareHospitals[1]?.recommendationScore ?? 0) ? compareHospitals[0].name : compareHospitals[1].name}{" "}
+                {(compareHospitals[0]?.recommendationScore ?? 0) > (compareHospitals[1]?.recommendationScore ?? 0) ? compareHospitals[0].name : compareHospitals[1]?.name}{" "}
                 scores highest overall based on our dynamic analysis.
               </p>
             </div>
@@ -129,9 +130,9 @@ export function HospitalCompareScreen({ onTabChange, activeScreen, onNavigate, o
               </div>
 
               {[
-                { label: "Rating",      render: (h: Hospital) => <div className="flex items-center gap-1"><Star className="size-3 text-[var(--pulse-amber)] fill-[var(--pulse-amber)]" /><span className="text-sm font-bold text-foreground">{h.rating}</span></div> },
-                { label: "Match Score", render: (h: Hospital) => <Badge variant="outline" className="text-[10px] font-bold border-[var(--pulse-amber)]/40 text-[var(--pulse-amber)]">{h.recommendationScore}%</Badge> },
-                { label: "Distance",    render: (h: Hospital) => <span className="text-sm font-semibold text-primary">{h.distance?.toFixed(1)} km</span> },
+                { label: "Rating",      render: (h: Hospital) => <div className="flex items-center gap-1"><Star className="size-3 text-[var(--pulse-amber)] fill-[var(--pulse-amber)]" /><span className="text-sm font-bold text-foreground">{formatRating(h.rating)}</span></div> },
+                { label: "Match Score", render: (h: Hospital) => isFiniteNumber(h.recommendationScore) ? <Badge variant="outline" className="text-[10px] font-bold border-[var(--pulse-amber)]/40 text-[var(--pulse-amber)]">{h.recommendationScore}%</Badge> : <span className="text-xs text-muted-foreground">—</span> },
+                { label: "Distance",    render: (h: Hospital) => <span className="text-sm font-semibold text-primary">{formatDistance(h.distance)}</span> },
                 { label: "Wait Time",   render: (h: Hospital) => <div className="flex items-center gap-1"><Clock className="size-3 text-muted-foreground" /><span className="text-xs font-semibold text-foreground">~15 min</span></div> },
                 { label: "Beds",        render: (h: Hospital) => <span className="text-sm font-semibold text-foreground">Available</span> },
                 { label: "Specialists", render: (h: Hospital) => <span className="text-sm font-semibold text-foreground">{h.specialties?.length || 0}</span> },

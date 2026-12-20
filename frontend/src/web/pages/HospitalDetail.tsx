@@ -11,6 +11,7 @@ import { useAuth } from '@core/context/AuthContext';
 import { formatIndianPhoneNumber, getDialerHref } from '@core/utils/phoneFormatter';
 import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating } from '@core/utils/hospitalLinks';
 import { getConsultationFeePresentation, getDistancePresentation } from '@core/utils/hospitalPresentation';
+import { formatCoordinate, formatRating } from '@core/utils/safeFormat';
 import EmergencyBadge from '../components/EmergencyBadge';
 import { getHospitalLocality } from '@core/utils/utils';
 import toast from 'react-hot-toast';
@@ -25,8 +26,8 @@ export const HospitalDetail: React.FC = () => {
   const { searchCoords, hasUsableLocation } = useUserLocation();
   const activeLat = hasUsableLocation && searchCoords ? searchCoords.latitude : undefined;
   const activeLng = hasUsableLocation && searchCoords ? searchCoords.longitude : undefined;
-  const latKey = activeLat !== undefined ? activeLat.toFixed(3) : 'none';
-  const lngKey = activeLng !== undefined ? activeLng.toFixed(3) : 'none';
+  const latKey = formatCoordinate(activeLat, 3, { min: -90, max: 90 }) ?? 'none';
+  const lngKey = formatCoordinate(activeLng, 3, { min: -180, max: 180 }) ?? 'none';
 
   // PT-018: new reviews start with NO selected stars (deliberate 1-5 selection required)
   const [reviewRating, setReviewRating] = useState<number | null>(null);
@@ -59,7 +60,7 @@ export const HospitalDetail: React.FC = () => {
   const hospital = detailQuery.data ?? null;
   const loading = detailQuery.isLoading;
   const reviews = reviewsQuery.data?.reviews ?? [];
-  const totalReviews = reviewsQuery.data?.pagination.total ?? 0;
+  const totalReviews = reviewsQuery.data?.pagination?.total ?? 0;
   const myReview = myReviewQuery.data ?? null;
 
   // Reset form state cleanly whenever switching hospitals; prepopulate only when user has an existing review (PT-018)
@@ -210,7 +211,7 @@ export const HospitalDetail: React.FC = () => {
           {hasGenuinePulseRating({ rating: hospital.rating, reviewCount: totalReviews, ratingVerified: hospital.ratingVerified }) ? (
             <span className="flex items-center gap-1.5 text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg text-sm font-semibold">
               <Star className="w-4 h-4 fill-[#B45309] text-[#B45309]" />
-              <span>Pulse rating {hospital.rating.toFixed(1)} ({totalReviews} reviews)</span>
+              <span>Pulse rating {formatRating(hospital.rating)} ({totalReviews} reviews)</span>
             </span>
           ) : (
             <a

@@ -11,6 +11,7 @@ import {
 import { getHospitalDisplayName, getHospitalLocality } from '@core/utils/utils';
 import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating } from '@core/utils/hospitalLinks';
 import { getAddressPresentation, getRatingPresentation } from '@core/utils/hospitalPresentation';
+import { formatCoordinate, formatDistance, formatRating, isFiniteNumber } from '@core/utils/safeFormat';
 import EmergencyBadge from '../components/EmergencyBadge';
 import toast from 'react-hot-toast';
 
@@ -41,8 +42,8 @@ export const Comparison: React.FC = () => {
   const currentIds = idsStr ? idsStr.split(',').filter(Boolean) : [];
   const queryLat = hasUsableLocation && searchCoords ? searchCoords.latitude : undefined;
   const queryLng = hasUsableLocation && searchCoords ? searchCoords.longitude : undefined;
-  const latKey = queryLat !== undefined ? queryLat.toFixed(3) : 'none';
-  const lngKey = queryLng !== undefined ? queryLng.toFixed(3) : 'none';
+  const latKey = formatCoordinate(queryLat, 3, { min: -90, max: 90 }) ?? 'none';
+  const lngKey = formatCoordinate(queryLng, 3, { min: -180, max: 180 }) ?? 'none';
   const sortedIdsKey = [...currentIds].sort().join(',');
 
   const compareQuery = useQuery<Hospital[]>({
@@ -157,7 +158,7 @@ export const Comparison: React.FC = () => {
                     {hasGenuinePulseRating(h) ? (
                       <div className="flex items-center gap-1 font-bold text-[#B45309]">
                         <Star className="w-4 h-4 fill-[#B45309] text-[#B45309]" />
-                        <span>{h.rating.toFixed(1)} / 5.0 ({h.reviewCount})</span>
+                        <span>{formatRating(h.rating)} / 5.0 ({h.reviewCount ?? 0})</span>
                       </div>
                     ) : (
                       <a
@@ -193,7 +194,7 @@ export const Comparison: React.FC = () => {
                 </td>
                 {hospitals.map((h) => (
                   <td key={h.id} className="p-4 sm:p-5 font-medium">
-                    {typeof h.distance === 'number' ? `${h.distance.toFixed(1)} km` : 'Distance unavailable'}
+                    {formatDistance(h.distance)}
                   </td>
                 ))}
               </tr>
@@ -355,7 +356,7 @@ export const Comparison: React.FC = () => {
                       return ratingInfo.hasRating ? (
                         <span className="flex items-center gap-1 text-xs font-semibold text-[#B45309] shrink-0">
                           <Star className="w-3.5 h-3.5 fill-[#B45309]" />
-                          {hosp.rating.toFixed(1)}
+                          {formatRating(hosp.rating)}
                         </span>
                       ) : (
                         <span className="text-[11px] font-medium text-slate-400 shrink-0">
@@ -378,7 +379,7 @@ export const Comparison: React.FC = () => {
 
                 <div className="pt-4 mt-2 border-t border-[#E5E7EB] dark:border-slate-800 flex items-center justify-between">
                   <span className="text-xs font-medium text-[#4B5563]">
-                    {hosp.distance ? `${hosp.distance.toFixed(1)} km away` : (resultCityLabel || cityName || '')}
+                    {isFiniteNumber(hosp.distance) && hosp.distance >= 0 ? `${formatDistance(hosp.distance)} away` : (resultCityLabel || cityName || '')}
                   </span>
                   <button
                     type="button"

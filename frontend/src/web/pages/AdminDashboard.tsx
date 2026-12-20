@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@core/context/AuthContext';
 import { useNavigate } from 'react-router-dom';
+import { formatFixed, isFiniteNumber } from '@core/utils/safeFormat';
 
 export const AdminDashboard: React.FC = () => {
   const { user } = useAuth();
@@ -191,7 +192,7 @@ export const AdminDashboard: React.FC = () => {
           { icon: Users, label: 'Platform Users', value: stats.usersCount, color: 'text-primary' },
           { icon: Database, label: 'Scanned Hospitals', value: stats.hospitalsCount, color: 'text-success' },
           { icon: FileText, label: 'OCR Scans Run', value: stats.ocrCount, color: 'text-warning' },
-          { icon: Coins, label: 'Pulse AI Cost Accum', value: `$${stats.aiCost.toFixed(3)}`, color: 'text-danger' }
+          { icon: Coins, label: 'Pulse AI Cost Accum', value: `$${formatFixed(stats.aiCost, 3, '0.000', { allowNegative: false })}`, color: 'text-danger' }
         ].map((card, idx) => (
           <div key={idx} className="glass-panel rounded-3xl p-5 border border-slate-200 dark:border-slate-700 flex items-center gap-4 relative overflow-hidden bg-white dark:bg-slate-900/[0.005]">
             <div className={`w-10 h-10 rounded-xl bg-slate-800 flex items-center justify-center border border-slate-200 dark:border-slate-700 ${card.color}`}>
@@ -244,7 +245,7 @@ export const AdminDashboard: React.FC = () => {
                   </td>
                   <td className="p-4 font-semibold text-primary">{u.feature}</td>
                   <td className="p-4 font-mono font-medium">{u.tokensUsed} tokens</td>
-                  <td className="p-4 font-mono text-danger font-semibold">${(u.tokensUsed * 0.0000003).toFixed(5)}</td>
+                  <td className="p-4 font-mono text-danger font-semibold">${formatFixed(isFiniteNumber(u.tokensUsed) ? u.tokensUsed * 0.0000003 : null, 5, '0.00000', { allowNegative: false })}</td>
                   <td className="p-4 text-slate-500 dark:text-slate-400 dark:text-slate-500">{new Date(u.processedAt).toLocaleString()}</td>
                 </tr>
               ))}

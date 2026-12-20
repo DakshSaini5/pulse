@@ -12,6 +12,7 @@ import { useAuth } from '@core/context/AuthContext';
 import { formatIndianPhoneNumber, getDialerHref } from '@core/utils/phoneFormatter';
 import { buildHospitalGoogleSearchUrl, handleExternalLinkClick, hasGenuinePulseRating, isGenericAddress } from '@core/utils/hospitalLinks';
 import { getConsultationFeePresentation, getDistancePresentation } from '@core/utils/hospitalPresentation';
+import { formatCoordinate, formatFixed, formatRating, isFiniteNumber } from '@core/utils/safeFormat';
 import EmergencyBadge from '../components/EmergencyBadge';
 import toast from 'react-hot-toast';
 import { useUserLocation } from '@core/context/LocationContext';
@@ -190,8 +191,8 @@ export const Search: React.FC = () => {
     return () => clearTimeout(delayDebounceFn);
   }, [query, lat, lng, cityName]);
 
-  const latKey = searchCoords ? searchCoords.latitude.toFixed(3) : null;
-  const lngKey = searchCoords ? searchCoords.longitude.toFixed(3) : null;
+  const latKey = formatCoordinate(searchCoords?.latitude, 3, { min: -90, max: 90 });
+  const lngKey = formatCoordinate(searchCoords?.longitude, 3, { min: -180, max: 180 });
   const scrollKey = latKey && lngKey
     ? `pulse_search_scroll:${debouncedQuery}|${specialty}|${debouncedRadius}|${emergencyOnly}|${sortBy}|${latKey}|${lngKey}`
     : null;
@@ -230,11 +231,11 @@ export const Search: React.FC = () => {
         : data;
 
       if (sortBy === 'rating') {
-        filtered = [...filtered].sort((a, b) => b.rating - a.rating);
+        filtered = [...filtered].sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1));
       } else if (sortBy === 'distance') {
         filtered = [...filtered].sort((a, b) => (a.distance || 0) - (b.distance || 0));
       } else {
-        filtered = [...filtered].sort((a, b) => b.recommendationScore - a.recommendationScore);
+        filtered = [...filtered].sort((a, b) => (b.recommendationScore ?? -1) - (a.recommendationScore ?? -1));
       }
 
       let fallback: Hospital[] = [];
@@ -942,7 +943,7 @@ export const Search: React.FC = () => {
                           {hasGenuinePulseRating(hosp) ? (
                             <span className="flex items-center gap-1 text-[#B45309] font-semibold">
                               <Star className="w-4 h-4 fill-[#B45309] text-[#B45309]" />
-                              <span>Pulse rating {hosp.rating.toFixed(1)} ({hosp.reviewCount} reviews)</span>
+                              <span>Pulse rating {formatRating(hosp.rating)} ({hosp.reviewCount ?? 0} reviews)</span>
                             </span>
                           ) : (
                             <a
@@ -962,11 +963,11 @@ export const Search: React.FC = () => {
 
                           <EmergencyBadge hospital={hosp} surface={emergencyOnly ? 'emergency' : 'card'} />
 
-                          {typeof hosp.distance === 'number' ? (
+                          {isFiniteNumber(hosp.distance) && hosp.distance >= 0 ? (
                             <span className="h-7 px-2.5 rounded bg-[#EEF2FC] dark:bg-blue-950/50 text-[#1A3BAA] dark:text-blue-300 border border-[#1A3BAA]/20 dark:border-blue-800/60 font-medium flex items-center whitespace-nowrap">
                               {resultOrigin?.source === 'gps'
-                                ? `${hosp.distance.toFixed(1)} km from you`
-                                : `${hosp.distance.toFixed(1)} km from ${resultOrigin?.label || cityName || 'city'} centre`}
+                                ? `${formatFixed(hosp.distance, 1)} km from you`
+                                : `${formatFixed(hosp.distance, 1)} km from ${resultOrigin?.label || cityName || 'city'} centre`}
                             </span>
                           ) : null}
                         </div>
@@ -1075,7 +1076,7 @@ export const Search: React.FC = () => {
             {/* Right Side: Leaflet Map */}
             <div className={`lg:col-span-7 h-[420px] sm:h-[600px] rounded-2xl overflow-hidden shadow-sm relative border border-pulseBorder dark:border-slate-700 ${mobileTab === 'map' ? 'block' : 'hidden lg:block'}`}>
               <Map
-                hospitals={hospitals.map(h => ({
+                hospitals={(Array.isArray(hospitals) ? hospitals : []).filter(Boolean).map(h => ({
                   id: h.id,
                   name: h.name,
                   address: h.address,
@@ -1088,8 +1089,8 @@ export const Search: React.FC = () => {
                 selectedHospitalId={selectedHospitalId}
                 onSelectHospital={handleSelectHospital}
                 onViewDetails={(id) => navigate(`/hospitals/${id}${specialty ? `?specialty=${specialty}` : ''}`)}
-                userLat={lat!}
-                userLng={lng!}
+                userLat={lat}
+                userLng={lng}
               />
             </div>
           </div>

@@ -402,33 +402,33 @@ export interface Hospital {
   id: string;
   name: string;
   address: string;
-  latitude: number;
-  longitude: number;
-  rating: number;
-  reviewCount?: number;
-  ratingSource?: string;
-  ratingVerified?: boolean;
-  phone?: string;
-  email?: string;
-  website?: string;
+  latitude: number | null;
+  longitude: number | null;
+  rating: number | null;
+  reviewCount?: number | null;
+  ratingSource?: string | null;
+  ratingVerified?: boolean | null;
+  phone?: string | null;
+  email?: string | null;
+  website?: string | null;
   workingHours?: string | null;
-  hoursVerified?: boolean;
+  hoursVerified?: boolean | null;
   emergencyAvailable: boolean;
-  emergencyStatus?: string;
-  emergencyVerified?: boolean;
-  facilityType?: string;
-  addressIsGeneric?: boolean;
-  recommendationScore: number;
-  explanation?: string;
-  photoUrl?: string;
+  emergencyStatus?: string | null;
+  emergencyVerified?: boolean | null;
+  facilityType?: string | null;
+  addressIsGeneric?: boolean | null;
+  recommendationScore?: number | null;
+  explanation?: string | null;
+  photoUrl?: string | null;
   distance?: number | null;
   specialties: Array<{
     departments: string;
-    averageCost: number;
-    costVerified?: boolean;
+    averageCost: number | null;
+    costVerified?: boolean | null;
     opdTimings: string;
-    scheduleVerified?: boolean;
-    provenance?: string;
+    scheduleVerified?: boolean | null;
+    provenance?: string | null;
     specialty: {
       name: string;
       description: string;
@@ -782,7 +782,7 @@ export const hospitalAPI = {
     const confirmedEmergency = Boolean(options?.confirmedEmergency);
     const sort = options?.sort || '';
     const cacheKey =
-      typeof lat === 'number' && typeof lng === 'number'
+      typeof lat === 'number' && Number.isFinite(lat) && typeof lng === 'number' && Number.isFinite(lng)
         ? JSON.stringify({
             q: query || '',
             s: specialty || '',

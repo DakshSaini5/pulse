@@ -13,6 +13,7 @@ import { cn } from "@/utils/utils"
 import { useQuery } from "@tanstack/react-query"
 import { hospitalAPI, Hospital } from "@/core/services/api"
 import { useUserLocation } from "@/core/context/LocationContext"
+import { formatDistance, formatRating, isFiniteNumber } from "@/core/utils/safeFormat"
 
 interface DiscoverScreenProps {
   onTabChange?: (tab: "discover" | "records" | "panic" | "trends" | "compare" | "more") => void
@@ -185,7 +186,7 @@ export function DiscoverScreen({ onTabChange, onHospitalClick, showMap = false, 
                       <MapPin className="size-3 text-muted-foreground" />
                       <span className="text-xs text-muted-foreground line-clamp-1">{hospital.address}</span>
                       <span className="text-xs text-muted-foreground">·</span>
-                      <span className="text-xs font-medium text-primary">{hospital.distance ? `${hospital.distance.toFixed(1)} km` : ''}</span>
+                      <span className="text-xs font-medium text-primary">{formatDistance(hospital.distance, '')}</span>
                     </div>
                     <div className="flex items-center gap-1 mt-0.5">
                       <Phone className="size-3 text-muted-foreground" />
@@ -217,11 +218,13 @@ export function DiscoverScreen({ onTabChange, onHospitalClick, showMap = false, 
                 <div className="flex items-center gap-2 mt-2">
                   <div className="flex items-center gap-1">
                     <Star className="size-3.5 text-[var(--pulse-amber)] fill-[var(--pulse-amber)]" />
-                    <span className="text-sm font-bold text-foreground">{hospital.rating ? hospital.rating.toFixed(1) : "0.0"}</span>
+                    <span className="text-sm font-bold text-foreground">{formatRating(hospital.rating, "Not rated yet")}</span>
                   </div>
-                  <Badge variant="outline" className="text-[10px] font-bold border-[var(--pulse-amber)]/40 text-[var(--pulse-amber)] bg-[color:oklch(0.97_0.04_75)]">
-                    Score: {hospital.recommendationScore ? Math.round(hospital.recommendationScore * 100) : 0}%
-                  </Badge>
+                  {isFiniteNumber(hospital.recommendationScore) && (
+                    <Badge variant="outline" className="text-[10px] font-bold border-[var(--pulse-amber)]/40 text-[var(--pulse-amber)] bg-[color:oklch(0.97_0.04_75)]">
+                      Score: {Math.round(hospital.recommendationScore * 100)}%
+                    </Badge>
+                  )}
                 </div>
 
                 {hospital.explanation && (
