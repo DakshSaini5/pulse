@@ -78,8 +78,65 @@ model Hospital {
   savedBy             SavedHospital[]
   specialties         HospitalSpecialty[]
   recommendations     Recommendation[]
+  sourceLinks         HospitalSourceLink[]
+  fieldEvidence       HospitalFieldEvidence[]
 
   @@index([latitude, longitude])
+  @@index([isExcludedFromSearch, latitude, longitude])
+  @@index([quarantineBatchId])
+}
+
+model HospitalSourceLink {
+  id                  String   @id @default(uuid())
+  hospitalId          String
+  source              String
+  externalSourceId    String
+  osmType             String?
+  matchStatus         String   @default("CONFIDENT_UNIQUE")
+  matchDistanceMeters Float?
+  sourceLicense       String   @default("ODbL-1.0")
+  rawTags             Json?
+  observedAt          DateTime @default(now())
+  enrichmentBatchId   String?
+
+  hospital            Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+
+  @@unique([source, externalSourceId])
+  @@index([hospitalId])
+  @@index([enrichmentBatchId])
+}
+
+model HospitalFieldEvidence {
+  id                String   @id @default(uuid())
+  hospitalId        String
+  fieldName         String
+  fieldValue        String?
+  previousValue     String?
+  source            String
+  trustLevel        String
+  status            String   @default("ACTIVE")
+  enrichmentBatchId String?
+  observedAt        DateTime @default(now())
+
+  hospital          Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+
+  @@index([hospitalId, fieldName])
+  @@index([enrichmentBatchId])
+}
+
+model HospitalReviewQueue {
+  id         String    @id @default(uuid())
+  hospitalId String?
+  sourceKey  String?
+  queueType  String
+  severity   String    @default("MEDIUM")
+  payload    Json
+  status     String    @default("OPEN")
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+
+  @@index([queueType, status])
+  @@index([sourceKey])
 }
 
 model Specialty {
