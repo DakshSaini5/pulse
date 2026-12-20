@@ -195,7 +195,7 @@ export interface SafeFetchOptions {
 export async function safeFetchPublicHtml(
   rawUrl: string,
   options?: SafeFetchOptions
-): Promise<{ ok: boolean; status: number; finalUrl?: string; text: string; error?: string }> {
+): Promise<{ ok: boolean; status: number; finalUrl?: string; text: string; truncated?: boolean; error?: string }> {
   const deadline = Date.now() + (options?.timeoutMs ?? 8000);
   const maxBytes = options?.maxBytes ?? 250_000;
   const maxRedirects = options?.maxRedirects ?? 3;
@@ -254,6 +254,7 @@ export async function safeFetchPublicHtml(
       status: number;
       location?: string;
       text: string;
+      truncated?: boolean;
       error?: string;
     }>((resolve) => {
       let settled = false;
@@ -303,15 +304,17 @@ export async function safeFetchPublicHtml(
           }
 
           let totalBytes = 0;
+          let wasTruncated = false;
           const chunks: Buffer[] = [];
           res.on('data', (chunk: Buffer) => {
             if (totalBytes + chunk.length > maxBytes) {
               if (options?.allowTruncate) {
+                wasTruncated = true;
                 const remain = Math.max(0, maxBytes - totalBytes);
                 if (remain > 0) chunks.push(chunk.subarray(0, remain));
                 res.destroy();
                 req.destroy();
-                finish({ kind: 'done', status, text: Buffer.concat(chunks).toString('utf8') });
+                finish({ kind: 'done', status, text: Buffer.concat(chunks).toString('utf8'), truncated: true });
                 return;
               }
               res.destroy();
@@ -323,7 +326,7 @@ export async function safeFetchPublicHtml(
             chunks.push(chunk);
           });
           res.on('end', () => {
-            finish({ kind: 'done', status, text: Buffer.concat(chunks).toString('utf8') });
+            finish({ kind: 'done', status, text: Buffer.concat(chunks).toString('utf8'), truncated: wasTruncated });
           });
           res.on('error', () => {
             finish({ kind: 'error', status, text: '', error: 'STREAM_ERROR' });
@@ -359,6 +362,7 @@ export async function safeFetchPublicHtml(
       status: hopResult.status,
       finalUrl: check.normalizedUrl,
       text: hopResult.text,
+      truncated: Boolean((hopResult as any).truncated),
     };
   }
   return { ok: false, status: 0, text: '', error: 'TOO_MANY_REDIRECTS' };

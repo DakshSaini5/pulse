@@ -449,6 +449,7 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
               procedures: v23.procedures,
               emergencyCapability: v23.emergencyCapability,
               evidenceStatus: v23.evidenceStatus,
+              claims: v23.claims,
               confidence: v23.confidence,
               version: v23.version,
             },
