@@ -17,7 +17,7 @@ import { authenticateToken, AuthenticatedRequest } from '../middleware/auth';
 import { generalLimiter } from '../middleware/rateLimiter';
 import { hospitalService } from '../services/HospitalService';
 import { findMappedSpecialty, findMatchingTests } from '../utils/intentMapper';
-import { classifyFacilityV23, interpretHealthcareQuery } from '../services/v2_3Classifier';
+import { classifyFacilityV23, interpretHealthcareQuery, QueryInterpretation } from '../services/v2_3Classifier';
 import { z } from 'zod';
 import https from 'https';
 
@@ -26,6 +26,66 @@ const router = Router();
 // Release C feature gate: keeps unvalidated v2.x classification suppression OFF during Releases A & B
 function isV2ClassificationEnabled(): boolean {
   return process.env.ENABLE_V2_CLASSIFICATION === 'true';
+}
+
+function buildV23Classification(h: any) {
+  return classifyFacilityV23({
+    name: h.name || '',
+    emergencyVerified: Boolean(h.emergencyVerified),
+    emergencyHoursVerified: Boolean(h.hoursVerified),
+    emergencyVerificationCurrent: h.emergencyStatus === 'VERIFIED_24X7',
+    emergencyStatus: h.emergencyStatus || null,
+  });
+}
+
+function buildV23CandidateTerms(qi: QueryInterpretation, rawQuery: string): string[] {
+  const terms = new Set<string>();
+  const raw = rawQuery.trim();
+  if (raw) terms.add(raw);
+  for (const ms of qi.medicalSystems) {
+    if (ms === 'AYURVEDA') ['ayurved', 'panchakarma', 'vaidya', 'आयुर्वेद'].forEach((t) => terms.add(t));
+    if (ms === 'HOMEOPATHY') ['homeo', 'homoeo', 'होम्योपैथ'].forEach((t) => terms.add(t));
+    if (ms === 'UNANI') ['unani', 'hakim', 'यूनानी'].forEach((t) => terms.add(t));
+    if (ms === 'SIDDHA') terms.add('siddha');
+    if (ms === 'DENTAL') ['dental', 'dentist', 'orthodont', 'tooth', 'teeth', 'daant', 'dant', 'smile', 'दंत'].forEach((t) => terms.add(t));
+  }
+  for (const sp of qi.specialties) {
+    if (sp === 'Eye Care') ['eye', 'ophthalm', 'nethralaya', 'netralaya', 'drishti', 'cataract', 'lasik', 'aankh', 'नेत्र', 'आंख'].forEach((t) => terms.add(t));
+    if (sp === 'Fertility & Reproductive Medicine') ['ivf', 'fertility', 'infertility', 'test tube', 'reproductive'].forEach((t) => terms.add(t));
+    if (sp === 'Gynecology') ['maternity', 'gynae', 'gynec', 'obstet', 'women', 'prasuti', 'प्रसूति', 'महिला'].forEach((t) => terms.add(t));
+    if (sp === 'Cardiology') ['cardiac', 'cardio', 'heart', 'hridaya', 'हृदय'].forEach((t) => terms.add(t));
+    if (sp === 'Orthopedics') ['ortho', 'bone', 'joint', 'spine', 'fracture', 'haddi'].forEach((t) => terms.add(t));
+    if (sp === 'Neurosurgery') ['neurosurg', 'neuro surg'].forEach((t) => terms.add(t));
+    if (sp === 'Neuropsychiatry') ['neuropsych', 'neuro psych'].forEach((t) => terms.add(t));
+    if (sp === 'Neurology') ['neurolog', 'neuro ', 'brain'].forEach((t) => terms.add(t));
+    if (sp === 'ENT') ['ent ', 'ear nose', 'otorhino'].forEach((t) => terms.add(t));
+    if (sp === 'Pediatrics') ['pediatric', 'paediatric', 'children', 'child ', 'shishu', 'शिशु', 'बाल'].forEach((t) => terms.add(t));
+  }
+  for (const dg of qi.diagnostics) {
+    if (dg === 'MRI') terms.add('mri');
+    if (dg === 'CT Scan') ['ct scan', 'diagnostic', 'imaging'].forEach((t) => terms.add(t));
+    if (dg === 'ECG') ['ecg', 'cardiac', 'heart', 'diagnostic'].forEach((t) => terms.add(t));
+    if (dg === 'Blood Test / Pathology') ['path', 'blood test', 'diagnostic', 'laboratory', 'पैथोलॉजी'].forEach((t) => terms.add(t));
+    if (dg === 'Audiology / Hearing Test') ['hearing', 'audiolog'].forEach((t) => terms.add(t));
+  }
+  for (const pr of qi.procedures) {
+    if (pr === 'Physiotherapy') ['physio', 'rehab'].forEach((t) => terms.add(t));
+    if (pr === 'IVF') ['ivf', 'test tube'].forEach((t) => terms.add(t));
+    if (pr === 'Cataract Surgery') ['cataract', 'eye', 'nethralaya', 'netralaya'].forEach((t) => terms.add(t));
+    if (pr === 'LASIK') ['lasik', 'eye', 'nethralaya'].forEach((t) => terms.add(t));
+    if (pr === 'Braces / Orthodontics') ['orthodont', 'braces', 'dental'].forEach((t) => terms.add(t));
+    if (pr === 'Root Canal') ['root canal', 'endodont', 'dental'].forEach((t) => terms.add(t));
+    if (pr === 'Dental Implants') ['implant', 'dental'].forEach((t) => terms.add(t));
+  }
+  if (qi.ownership === 'GOVERNMENT') {
+    ['government', 'govt', 'district hospital', 'civil hospital', 'sarkari', 'aiims', 'esic', 'cghs', 'pmc-', 'bmc', 'municipal', 'सरकारी', 'जिला अस्पताल'].forEach((t) => terms.add(t));
+  }
+  for (const ft of qi.facilityTypes) {
+    if (ft === 'PHC') ['phc', 'primary health'].forEach((t) => terms.add(t));
+    if (ft === 'CHC') ['chc', 'community health'].forEach((t) => terms.add(t));
+    if (ft === 'DIAGNOSTIC_LAB') ['diagnostic', 'path', 'lab', 'imaging', 'scan'].forEach((t) => terms.add(t));
+  }
+  return [...terms];
 }
 
 function fetchCityName(lat: number, lng: number): Promise<string> {
@@ -218,8 +278,26 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
     const targetSpecialty = specialty ? (findMappedSpecialty(specialty as string) || specialty as string) : null;
     const querySpecialty = query ? findMappedSpecialty(query as string) : null;
     const isTestOrSymptomQuery = !!query && (findMatchingTests(query as string).length > 0 || !!querySpecialty);
+    const v23Enabled = isV2ClassificationEnabled();
+    const v23QueryIntent = v23Enabled ? interpretHealthcareQuery([query, specialty].filter(Boolean).join(' ')) : null;
 
-    if (targetSpecialty) {
+    if (v23Enabled && v23QueryIntent && (query || specialty)) {
+      // Query-first v2.3 retrieval: expand intent synonyms BEFORE querying the DB so relevant Hinglish/Hindi/typo facilities are NOT dropped!
+      const rawTerms = buildV23CandidateTerms(v23QueryIntent, String(query || specialty || ''));
+      const orConds: any[] = [];
+      for (const t of rawTerms) {
+        orConds.push({ name: { contains: t, mode: 'insensitive' } });
+      }
+      if (query) {
+        orConds.push({ address: { contains: String(query), mode: 'insensitive' } });
+      }
+      for (const sp of v23QueryIntent.specialties) {
+        orConds.push({ specialties: { some: { specialty: { name: { equals: sp, mode: 'insensitive' } } } } });
+      }
+      if (orConds.length > 0) {
+        andConditions.push({ OR: orConds });
+      }
+    } else if (targetSpecialty) {
       const specialtyKeywords: { [key: string]: string[] } = {
         'Cardiology': ['cardio', 'heart', 'cardiac', 'ecg'],
         'Orthopedics': ['ortho', 'bone', 'joint', 'spine', 'fracture'],
@@ -417,20 +495,27 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
     }
 
     // Release C v2.3 multi-dimensional taxonomy & multilingual query filter (strictly behind ENABLE_V2_CLASSIFICATION=true)
-    if (isV2ClassificationEnabled()) {
-      const qi = interpretHealthcareQuery(String(req.query.query || req.query.q || req.query.specialty || ''));
+    if (v23Enabled && v23QueryIntent) {
+      const qi = v23QueryIntent;
+      const escapedRawQ = query ? String(query).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+      const rawWordBoundaryRe = escapedRawQ ? new RegExp(`\\b${escapedRawQ}\\b`, 'i') : null;
       scored = scored
         .map((h: any) => {
-          const v23 = classifyFacilityV23({
-            name: h.name,
-            emergencyVerified: h.emergencyVerified,
-            emergencyStatus: h.emergencyStatus,
-          });
+          const v23 = buildV23Classification(h);
           if (v23.excludeFromHumanDiscovery) return null;
           if (qi.medicalSystems.length > 0 && !qi.medicalSystems.some((ms) => v23.medicalSystems.includes(ms))) {
             return null;
           }
           if (qi.ownership === 'GOVERNMENT' && v23.ownership !== 'GOVERNMENT') {
+            return null;
+          }
+          if (qi.facilityTypes.length > 0 && qi.diagnostics.length === 0 && !qi.facilityTypes.some((ft) => v23.facilityType === ft)) {
+            return null;
+          }
+          if (qi.diagnostics.length > 0 && qi.specialties.length === 0 && !qi.diagnostics.some((dg) => v23.diagnostics.includes(dg))) {
+            return null;
+          }
+          if (qi.specialties.length > 0 && !qi.specialties.some((sp) => v23.specialties.includes(sp)) && !(rawWordBoundaryRe && rawWordBoundaryRe.test(h.name || ''))) {
             return null;
           }
           const matchedProcOrDiag =
@@ -540,6 +625,7 @@ router.get('/saved', authenticateToken, async (req: AuthenticatedRequest, res: R
         distance: hasCoords ? distance : null,
         recommendationScore: score,
         explanation,
+        ...(isV2ClassificationEnabled() ? { classificationV23: buildV23Classification(enriched) } : {}),
       };
     });
 
@@ -595,6 +681,7 @@ router.get('/compare', async (req: Request, res: Response) => {
         distance: hasCoords ? distance : null,
         recommendationScore: score,
         explanation,
+        ...(isV2ClassificationEnabled() ? { classificationV23: buildV23Classification(enriched) } : {}),
       };
     });
 
@@ -826,6 +913,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       recommendationScore: score,
       explanation,
       distance,
+      ...(isV2ClassificationEnabled() ? { classificationV23: buildV23Classification(enriched) } : {}),
     });
   } catch (err) {
     console.error(err);

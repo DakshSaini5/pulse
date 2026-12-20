@@ -51,7 +51,7 @@ export type V23MedicalSystem =
   | 'DENTAL'
   | 'VETERINARY';
 
-export type V23EvidenceStatus = 'NAME_INFERRED' | 'SOURCE_REPORTED' | 'VERIFIED' | 'UNKNOWN';
+export type V23EvidenceStatus = 'NAME_INFERRED' | 'SOURCE_REPORTED' | 'PARTIALLY_VERIFIED' | 'VERIFIED' | 'UNKNOWN';
 
 export type V23EmergencyCapability = 'VERIFIED_24X7' | 'SOURCE_REPORTED' | 'NONE' | 'UNKNOWN';
 
@@ -501,14 +501,18 @@ export function classifyFacilityV23(input: V23Input): V23Classification {
   }
 
   const anyClaimVerified = claims.some((c) => c.status === 'VERIFIED');
+  const allClaimsVerified = claims.length > 0 && claims.every((c) => c.status === 'VERIFIED');
   const hasClinicalSignals = specialties.size > 0 || diagnostics.size > 0 || procedures.size > 0 || systems.size > 0;
-  const evidenceStatus: V23EvidenceStatus = anyClaimVerified
+  // Never mark an entire facility VERIFIED merely because one individual claim is verified!
+  const evidenceStatus: V23EvidenceStatus = allClaimsVerified
     ? 'VERIFIED'
-    : evidence.length > 0
-      ? 'NAME_INFERRED'
-      : 'UNKNOWN';
+    : anyClaimVerified
+      ? 'PARTIALLY_VERIFIED'
+      : evidence.length > 0
+        ? 'NAME_INFERRED'
+        : 'UNKNOWN';
 
-  const confidence: V23Classification['confidence'] = anyClaimVerified
+  const confidence: V23Classification['confidence'] = allClaimsVerified
     ? 'HIGH_VERIFIED'
     : hasClinicalSignals
       ? evidence.length >= 2
