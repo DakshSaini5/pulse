@@ -56,7 +56,8 @@ export type EnrichedClaim = z.infer<typeof EnrichedClaimSchema>;
 const FORMER_AFFILIATION_RE = /\b(formerly|previously|ex[-\s]|alumni|former\s+professor|professor\s+in\s+the\s+department\s+of|trained\s+at)\b/i;
 const PLANNED_OR_UPCOMING_RE = /\b(coming\s+soon|upcoming|planned|proposed|opening\s+soon|to\s+be\s+launched|under\s+construction)\b/i;
 const NEGATED_OR_DISCONTINUED_RE = /\b(no\s+longer|discontinued|not\s+available|temporarily\s+closed|permanently\s+closed|shut\s+down)\b/i;
-const HIDDEN_OR_COMMENT_RE = /<!--|display\s*:\s*none|visibility\s*:\s*hidden/i;
+const HIDDEN_OR_COMMENT_RE = /<!--|-->|display\s*:\s*none|visibility\s*:\s*hidden/i;
+const HISTORICAL_INAUGURATION_RE = /\b(inaugurated\s+by|was\s+inaugurated|founded\s+in|established\s+in)\b/i;
 
 export function evaluatePublicationEligibility(params: {
   excerpt: string;
@@ -78,6 +79,7 @@ export function evaluatePublicationEligibility(params: {
   if (PLANNED_OR_UPCOMING_RE.test(ex)) rejectionReasons.push('PLANNED_OR_UPCOMING');
   if (NEGATED_OR_DISCONTINUED_RE.test(ex)) rejectionReasons.push('NEGATED_OR_DISCONTINUED');
   if (HIDDEN_OR_COMMENT_RE.test(ex)) rejectionReasons.push('HIDDEN_OR_COMMENT_HTML');
+  if (HISTORICAL_INAUGURATION_RE.test(ex) && !/\bdepartments?\b/i.test(ex)) rejectionReasons.push('HISTORICAL_INAUGURATION_CONTEXT');
 
   // Dialysis alone MUST NOT establish a Nephrology department!
   if (
@@ -98,9 +100,11 @@ export function evaluatePublicationEligibility(params: {
 
 function stripHtml(html: string): string {
   return (html || '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
+    .replace(/-->|<!--/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }

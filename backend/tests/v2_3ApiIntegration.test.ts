@@ -118,12 +118,12 @@ describe('Flag-enabled v2.3.1 HTTP API Integration (ENABLE_V2_CLASSIFICATION=tru
     expect(govtNames).not.toContain('PHC Rampur Test');
   });
 
-  it('boosts explicit IVF over generic fertility and applies pagination AFTER filtering/ranking', async () => {
+  it('strictly filters IVF procedure queries to explicit IVF facilities and applies pagination AFTER filtering/ranking', async () => {
     const res = await request(app).get('/api/hospitals?lat=28.614&lng=77.209&maxDistance=5&query=ivf&page=1&limit=1');
     expect(res.status).toBe(200);
     expect(res.body.data.length).toBe(1);
     expect(res.body.data[0].name).toBe('Nova IVF Fertility Center');
-    expect(res.body.pagination.total).toBeGreaterThanOrEqual(2);
+    expect(res.body.pagination.total).toBe(1);
   });
 
   it('attaches consistent classificationV23 metadata on detail and compare endpoints', async () => {

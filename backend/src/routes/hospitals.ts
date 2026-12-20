@@ -47,6 +47,14 @@ function isV2ClassificationEnabledForRequest(req?: AuthenticatedRequest): boolea
   return false;
 }
 
+function getAllowedClaimStatuses(): string[] {
+  // Never serve STAGING claims in production!
+  if (process.env.NODE_ENV !== 'production' && process.env.ALLOW_STAGING_CLAIMS === 'true') {
+    return ['ACTIVE', 'STAGING'];
+  }
+  return ['ACTIVE'];
+}
+
 function buildV23Classification(h: any) {
   const tags: Record<string, string | undefined> = {};
   if (h.tags && typeof h.tags === 'object') {
@@ -77,9 +85,10 @@ function buildV23Classification(h: any) {
   let anyVerifiedClaim = false;
   let anySourceReportedClaim = false;
 
+  const allowedStatuses = new Set(getAllowedClaimStatuses());
   for (const row of feRows) {
     if (!row || typeof row.fieldName !== 'string' || !row.fieldName.startsWith('claim:')) continue;
-    if (row.status !== 'ACTIVE' && row.status !== 'STAGING') continue;
+    if (!allowedStatuses.has(row.status)) continue;
     if (row.trustLevel !== 'SOURCE_REPORTED' && row.trustLevel !== 'VERIFIED') continue;
 
     const parts = row.fieldName.split(':');
@@ -87,16 +96,19 @@ function buildV23Classification(h: any) {
     const value = parts.slice(2).join(':').trim();
     if (!value) continue;
 
+    // Strictly validate supporting evidence payload (never accept malformed or missing excerpt/URL!)
     let sourceUrl = '';
     let excerpt = '';
     try {
       const parsed = row.fieldValue ? JSON.parse(row.fieldValue) : null;
-      if (parsed && typeof parsed === 'object') {
-        sourceUrl = typeof parsed.sourceUrl === 'string' ? parsed.sourceUrl : '';
-        excerpt = typeof parsed.excerpt === 'string' ? parsed.excerpt : '';
-      }
+      if (!parsed || typeof parsed !== 'object') continue;
+      sourceUrl = typeof parsed.sourceUrl === 'string' ? parsed.sourceUrl.trim() : '';
+      excerpt = typeof parsed.excerpt === 'string' ? parsed.excerpt.trim() : '';
     } catch {
-      // ignore non-JSON fieldValue
+      continue;
+    }
+    if (!/^https?:\/\//i.test(sourceUrl) || excerpt.length < 8) {
+      continue;
     }
 
     const claimStatus = row.trustLevel === 'VERIFIED' ? 'VERIFIED' : 'SOURCE_REPORTED';
@@ -392,7 +404,7 @@ router.get('/', generalLimiter, optionalAuthenticateToken, async (req: Authentic
         orConds.push({
           fieldEvidence: {
             some: {
-              status: { in: ['ACTIVE', 'STAGING'] },
+              status: { in: getAllowedClaimStatuses() },
               trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
               fieldName: { equals: `claim:specialty:${sp}`, mode: 'insensitive' },
             },
@@ -403,7 +415,7 @@ router.get('/', generalLimiter, optionalAuthenticateToken, async (req: Authentic
         orConds.push({
           fieldEvidence: {
             some: {
-              status: { in: ['ACTIVE', 'STAGING'] },
+              status: { in: getAllowedClaimStatuses() },
               trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
               fieldName: { equals: `claim:diagnostic:${dg}`, mode: 'insensitive' },
             },
@@ -414,7 +426,7 @@ router.get('/', generalLimiter, optionalAuthenticateToken, async (req: Authentic
         orConds.push({
           fieldEvidence: {
             some: {
-              status: { in: ['ACTIVE', 'STAGING'] },
+              status: { in: getAllowedClaimStatuses() },
               trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
               fieldName: { equals: `claim:procedure:${pr}`, mode: 'insensitive' },
             },
@@ -561,7 +573,7 @@ router.get('/', generalLimiter, optionalAuthenticateToken, async (req: Authentic
           ? {
               fieldEvidence: {
                 where: {
-                  status: { in: ['ACTIVE', 'STAGING'] },
+                  status: { in: getAllowedClaimStatuses() },
                   trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
                   fieldName: { startsWith: 'claim:' },
                 },
@@ -608,7 +620,8 @@ router.get('/', generalLimiter, optionalAuthenticateToken, async (req: Authentic
         // Strict word-boundary guard for ENT specialty search
         if (targetSpecialty === 'ENT') {
           const hasValidEntSpec = enriched.specialties.some((s: any) => s?.specialty?.name === 'ENT');
-          if (!hasValidEntSpec && !ENT_WORD_BOUNDARY_RE.test(enriched.name || '')) {
+          // Skip legacy ENT rejection when v2.3 is enabled so evidence-backed ENT claims survive!
+          if (!v23Enabled && !hasValidEntSpec && !ENT_WORD_BOUNDARY_RE.test(enriched.name || '')) {
             return null;
           }
         }
@@ -659,6 +672,9 @@ router.get('/', generalLimiter, optionalAuthenticateToken, async (req: Authentic
             return null;
           }
           if (qi.diagnostics.length > 0 && qi.specialties.length === 0 && !qi.diagnostics.some((dg) => v23.diagnostics.includes(dg))) {
+            return null;
+          }
+          if (qi.procedures.length > 0 && !qi.procedures.some((pr) => v23.procedures.includes(pr))) {
             return null;
           }
           if (qi.specialties.length > 0 && !qi.specialties.some((sp) => v23.specialties.includes(sp)) && !(rawWordBoundaryRe && rawWordBoundaryRe.test(h.name || ''))) {
@@ -772,7 +788,26 @@ router.get('/saved', authenticateToken, async (req: AuthenticatedRequest, res: R
               include: {
                 specialty: true
               }
-            }
+            },
+            ...(isV2ClassificationEnabledForRequest(req)
+              ? {
+                  fieldEvidence: {
+                    where: {
+                      status: { in: getAllowedClaimStatuses() },
+                      trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
+                      fieldName: { startsWith: 'claim:' },
+                    },
+                    select: {
+                      fieldName: true,
+                      fieldValue: true,
+                      source: true,
+                      trustLevel: true,
+                      status: true,
+                      observedAt: true,
+                    },
+                  },
+                }
+              : {}),
           }
         }
       }
@@ -835,7 +870,7 @@ router.get('/compare', optionalAuthenticateToken, async (req: AuthenticatedReque
           ? {
               fieldEvidence: {
                 where: {
-                  status: { in: ['ACTIVE', 'STAGING'] },
+                  status: { in: getAllowedClaimStatuses() },
                   trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
                   fieldName: { startsWith: 'claim:' },
                 },
@@ -932,10 +967,90 @@ router.get('/autocomplete', optionalAuthenticateToken, async (req: Authenticated
     }
 
     const acV23Enabled = isV2ClassificationEnabledForRequest(req);
+    if (acV23Enabled) {
+      const acQi = interpretHealthcareQuery(queryText);
+      const acTerms = buildV23CandidateTerms(acQi, queryText);
+      const acOr: any[] = acTerms.map((t) => ({ name: { contains: t, mode: 'insensitive' } }));
+      for (const sp of acQi.specialties) {
+        acOr.push({
+          fieldEvidence: {
+            some: {
+              status: { in: getAllowedClaimStatuses() },
+              trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
+              fieldName: { equals: `claim:specialty:${sp}`, mode: 'insensitive' },
+            },
+          },
+        });
+      }
+      for (const dg of acQi.diagnostics) {
+        acOr.push({
+          fieldEvidence: {
+            some: {
+              status: { in: getAllowedClaimStatuses() },
+              trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
+              fieldName: { equals: `claim:diagnostic:${dg}`, mode: 'insensitive' },
+            },
+          },
+        });
+      }
+      for (const pr of acQi.procedures) {
+        acOr.push({
+          fieldEvidence: {
+            some: {
+              status: { in: getAllowedClaimStatuses() },
+              trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
+              fieldName: { equals: `claim:procedure:${pr}`, mode: 'insensitive' },
+            },
+          },
+        });
+      }
+      const baseAnd: any[] = [{ isExcludedFromSearch: false }, { OR: acOr }];
+      if (lat && lng) {
+        const userLat = parseFloat(lat as string);
+        const userLng = parseFloat(lng as string);
+        if (!isNaN(userLat) && !isNaN(userLng)) {
+          const boundRadius = 50;
+          const latDiff = boundRadius / 111;
+          const cosLat = Math.cos((userLat * Math.PI) / 180);
+          const lngDiff = boundRadius / (111 * (cosLat > 0.1 ? cosLat : 0.1));
+          baseAnd.push({ latitude: { gte: userLat - latDiff, lte: userLat + latDiff } });
+          baseAnd.push({ longitude: { gte: userLng - lngDiff, lte: userLng + lngDiff } });
+        }
+      } else if (city && typeof city === 'string' && city.trim().length > 0) {
+        baseAnd.push({ address: { contains: city.trim(), mode: 'insensitive' } });
+      }
+      hospitalWhereClause = { AND: baseAnd };
+    }
     // 1. Search matching hospitals in the user's city (top 5, filtering GIS artifacts & vet/pharmacy under v2.3)
     const rawHospitals = await prisma.hospital.findMany({
       where: hospitalWhereClause,
-      select: { id: true, name: true, phone: true, website: true, emergencyVerified: true, hoursVerified: true },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        website: true,
+        emergencyVerified: true,
+        hoursVerified: true,
+        ...(acV23Enabled
+          ? {
+              fieldEvidence: {
+                where: {
+                  status: { in: getAllowedClaimStatuses() },
+                  trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
+                  fieldName: { startsWith: 'claim:' },
+                },
+                select: {
+                  fieldName: true,
+                  fieldValue: true,
+                  source: true,
+                  trustLevel: true,
+                  status: true,
+                  observedAt: true,
+                },
+              },
+            }
+          : {}),
+      },
       take: 10
     });
     const hospitals = rawHospitals
@@ -1089,7 +1204,7 @@ router.get('/:id', optionalAuthenticateToken, async (req: AuthenticatedRequest, 
           ? {
               fieldEvidence: {
                 where: {
-                  status: { in: ['ACTIVE', 'STAGING'] },
+                  status: { in: getAllowedClaimStatuses() },
                   trustLevel: { in: ['SOURCE_REPORTED', 'VERIFIED'] },
                   fieldName: { startsWith: 'claim:' },
                 },
