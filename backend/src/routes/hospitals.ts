@@ -13,7 +13,7 @@ import {
   isSpecialtyCompatibleWithFacility,
   isValidLatitudeLongitude,
 } from '../services/hospitalIntegrity';
-import { authenticateToken, AuthenticatedRequest } from '../middleware/auth';
+import { authenticateToken, optionalAuthenticateToken, AuthenticatedRequest } from '../middleware/auth';
 import { generalLimiter } from '../middleware/rateLimiter';
 import { hospitalService } from '../services/HospitalService';
 import { findMappedSpecialty, findMatchingTests } from '../utils/intentMapper';
@@ -23,9 +23,28 @@ import https from 'https';
 
 const router = Router();
 
-// Release C feature gate: keeps unvalidated v2.x classification suppression OFF during Releases A & B
-function isV2ClassificationEnabled(): boolean {
-  return process.env.ENABLE_V2_CLASSIFICATION === 'true';
+// Release C feature gate: global flag OR server-authorized test cohort allowlist (never client headers/query params!)
+function isV2ClassificationEnabledForRequest(req?: AuthenticatedRequest): boolean {
+  if (process.env.ENABLE_V2_CLASSIFICATION === 'true') {
+    return true;
+  }
+  const user = req?.user;
+  if (!user) return false;
+  const emailList = (process.env.V2_CLASSIFICATION_TEST_EMAILS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (user.email && emailList.includes(user.email.trim().toLowerCase())) {
+    return true;
+  }
+  const idList = (process.env.V2_CLASSIFICATION_TEST_USER_IDS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (user.id && idList.includes(user.id)) {
+    return true;
+  }
+  return false;
 }
 
 function buildV23Classification(h: any) {
@@ -182,7 +201,7 @@ function enrichHospitalRecord(
     dataSource: hosp.dataSource,
     rawSourceTags: hosp.rawSourceTags,
   });
-  const v2Enabled = isV2ClassificationEnabled();
+  const v2Enabled = isV2ClassificationEnabledForRequest();
   // Classify purely from facility name/metadata — never circularly from contaminated DB specialty counts
   const facilityType = v2Enabled ? classifyHospital(hosp.name) : null;
 
@@ -231,7 +250,7 @@ function enrichHospitalRecord(
 }
 
 // GET /api/hospitals (Public - search hospitals with pagination)
-router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response) => {
+router.get('/', generalLimiter, optionalAuthenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   const { query, specialty, maxDistance, lat, lng, city, page: pageStr, limit: limitStr, emergency, confirmedEmergency, sort } = req.query;
 
   // BUG-04 FIX: Require lat/lng — do not silently default to Delhi for any user
@@ -289,7 +308,7 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
     const targetSpecialty = specialty ? (findMappedSpecialty(specialty as string) || specialty as string) : null;
     const querySpecialty = query ? findMappedSpecialty(query as string) : null;
     const isTestOrSymptomQuery = !!query && (findMatchingTests(query as string).length > 0 || !!querySpecialty);
-    const v23Enabled = isV2ClassificationEnabled();
+    const v23Enabled = isV2ClassificationEnabledForRequest(req);
     const v23QueryIntent = v23Enabled ? interpretHealthcareQuery([query, specialty].filter(Boolean).join(' ')) : null;
 
     if (v23Enabled && v23QueryIntent && (query || specialty)) {
@@ -467,7 +486,7 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
     let scored = validHospitals
       .map((rawHosp: any) => {
         const enriched = enrichHospitalRecord(rawHosp, reviewAggMap);
-        if (isV2ClassificationEnabled() && enriched.facilityType && !isHumanHealthcareFacility(enriched.facilityType)) {
+        if (isV2ClassificationEnabledForRequest(req) && enriched.facilityType && !isHumanHealthcareFacility(enriched.facilityType)) {
           return null;
         }
         // Strict word-boundary guard for ENT specialty search
@@ -636,7 +655,7 @@ router.get('/saved', authenticateToken, async (req: AuthenticatedRequest, res: R
         distance: hasCoords ? distance : null,
         recommendationScore: score,
         explanation,
-        ...(isV2ClassificationEnabled() ? { classificationV23: buildV23Classification(enriched) } : {}),
+        ...(isV2ClassificationEnabledForRequest(req) ? { classificationV23: buildV23Classification(enriched) } : {}),
       };
     });
 
@@ -648,7 +667,7 @@ router.get('/saved', authenticateToken, async (req: AuthenticatedRequest, res: R
 });
 
 // GET /api/hospitals/compare (Public - side-by-side matrices)
-router.get('/compare', async (req: Request, res: Response) => {
+router.get('/compare', optionalAuthenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   const { ids, lat, lng } = req.query;
   if (!ids) {
     return res.status(400).json({ message: 'Please provide comma-separated hospital ids.' });
@@ -692,7 +711,7 @@ router.get('/compare', async (req: Request, res: Response) => {
         distance: hasCoords ? distance : null,
         recommendationScore: score,
         explanation,
-        ...(isV2ClassificationEnabled() ? { classificationV23: buildV23Classification(enriched) } : {}),
+        ...(isV2ClassificationEnabledForRequest(req) ? { classificationV23: buildV23Classification(enriched) } : {}),
       };
     });
 
@@ -704,7 +723,7 @@ router.get('/compare', async (req: Request, res: Response) => {
 });
 
 // GET /api/hospitals/autocomplete (Public - real-time matching dropdown results, city-scoped)
-router.get('/autocomplete', async (req: Request, res: Response) => {
+router.get('/autocomplete', optionalAuthenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   const { q, lat, lng, city } = req.query;
   if (!q || typeof q !== 'string' || q.trim().length === 0) {
     return res.json({ hospitals: [], specialties: [] });
@@ -749,16 +768,34 @@ router.get('/autocomplete', async (req: Request, res: Response) => {
       };
     }
 
-    // 1. Search matching hospitals in the user's city (top 5, filtering GIS artifacts)
+    const acV23Enabled = isV2ClassificationEnabledForRequest(req);
+    // 1. Search matching hospitals in the user's city (top 5, filtering GIS artifacts & vet/pharmacy under v2.3)
     const rawHospitals = await prisma.hospital.findMany({
       where: hospitalWhereClause,
-      select: { id: true, name: true, phone: true, website: true },
+      select: { id: true, name: true, phone: true, website: true, emergencyVerified: true, hoursVerified: true },
       take: 10
     });
     const hospitals = rawHospitals
       .filter((h) => !isConfirmedGisArtifact(h))
-      .slice(0, 5)
-      .map(({ id, name }) => ({ id, name }));
+      .map((h) => {
+        if (!acV23Enabled) return { id: h.id, name: h.name };
+        const v23 = buildV23Classification(h);
+        if (v23.excludeFromHumanDiscovery) return null;
+        return {
+          id: h.id,
+          name: h.name,
+          classificationV23: {
+            facilityType: v23.facilityType,
+            ownership: v23.ownership,
+            medicalSystems: v23.medicalSystems,
+            specialties: v23.specialties,
+            evidenceStatus: v23.evidenceStatus,
+            version: v23.version,
+          },
+        };
+      })
+      .filter((h): h is NonNullable<typeof h> => h !== null)
+      .slice(0, 5);
 
     // 2. Search matching tests & specialties (top 6 — global, not city-scoped)
     const matchingTests = findMatchingTests(queryText).slice(0, 4).map(t => ({
@@ -868,7 +905,7 @@ router.get('/data-sources/download', generalLimiter, async (_req: Request, res: 
 });
 
 // GET /api/hospitals/:id (Public - single hospital metrics)
-router.get('/:id', async (req: Request, res: Response) => {
+router.get('/:id', optionalAuthenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   const { lat, lng, specialty } = req.query;
   const parsedLat = lat !== undefined ? parseFloat(lat as string) : NaN;
@@ -924,7 +961,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       recommendationScore: score,
       explanation,
       distance,
-      ...(isV2ClassificationEnabled() ? { classificationV23: buildV23Classification(enriched) } : {}),
+      ...(isV2ClassificationEnabledForRequest(req) ? { classificationV23: buildV23Classification(enriched) } : {}),
     });
   } catch (err) {
     console.error(err);

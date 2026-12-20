@@ -57,6 +57,36 @@ export const authenticateToken = async (req: AuthenticatedRequest, res: Response
   }
 };
 
+export const optionalAuthenticateToken = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+  const authHeader = req.headers['authorization'];
+  const token = authHeader && authHeader.split(' ')[1];
+  if (!token) {
+    return next();
+  }
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET) as any;
+    if (!decoded || !decoded.id || decoded.purpose !== 'access') {
+      return next();
+    }
+    if (typeof decoded.v !== 'number' || !Number.isInteger(decoded.v) || decoded.v < 1) {
+      return next();
+    }
+    const currentVersion = await getUserTokenVersion(decoded.id);
+    if (decoded.v !== currentVersion) {
+      return next();
+    }
+    req.user = {
+      id: decoded.id,
+      email: decoded.email,
+      role: decoded.role,
+      iat: typeof decoded.iat === 'number' ? decoded.iat : undefined,
+    };
+  } catch {
+    // Intentionally ignore invalid/expired optional tokens — caller remains unauthenticated
+  }
+  next();
+};
+
 export const adminOnly = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
   if (!req.user || req.user.role !== 'ADMIN') {
     return res.status(403).json({ message: 'Access denied. Admin authorization required.' });
