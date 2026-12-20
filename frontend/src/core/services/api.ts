@@ -157,9 +157,11 @@ async function setNativeRefreshToken(token: string | null): Promise<void> {
       }
       inMemoryRefreshToken = null;
       await Preferences.remove({ key: 'pulse_refresh_token' }).catch(() => {});
+      diagLog('auth.storage_write_ok', { cleared: false });
     } else {
       inMemoryRefreshToken = null;
       await SecureStorage.removeItem('pulse_refresh_token');
+      diagLog('auth.storage_write_ok', { cleared: true });
     }
   } catch (err: any) {
     const code = String(err?.code || err?.name || 'KEYSTORE_WRITE_ERROR');
@@ -171,7 +173,13 @@ async function setNativeRefreshToken(token: string | null): Promise<void> {
   }
 }
 
-export async function clearAllSensitiveStorage(): Promise<void> {
+export async function clearAllSensitiveStorage(reason = 'unspecified'): Promise<void> {
+  diagLog('auth.clear_storage', {
+    reason,
+    hadAccess: Boolean(inMemoryAccessToken),
+    hadRefreshMem: Boolean(inMemoryRefreshToken),
+    gen: authGeneration,
+  });
   authGeneration += 1;
   inMemoryAccessToken = null;
   inMemoryRefreshToken = null;
@@ -256,6 +264,12 @@ async function refreshSessionSingleFlight(prefetchedNativeRefresh?: string | nul
     }
 
     if (res.data?.token) {
+      diagLog('auth.refresh_done', {
+        hasAccess: Boolean(res.data?.token),
+        hasRefresh: Boolean(res.data?.refreshToken),
+        hasUser: Boolean(res.data?.user),
+        isNative,
+      });
       inMemoryAccessToken = res.data.token;
       if (isNative && res.data.refreshToken) {
         await setNativeRefreshToken(res.data.refreshToken);
@@ -376,7 +390,7 @@ api.interceptors.response.use(
           if (genAtStart !== authGeneration) {
             return Promise.reject(error);
           }
-          await clearAllSensitiveStorage();
+          await clearAllSensitiveStorage('interceptor_refresh_null');
           handleSessionExpiredRedirect();
           return Promise.reject(error);
         }
@@ -391,7 +405,7 @@ api.interceptors.response.use(
         // Never wipe credentials on transient SecureStorage errors, 429, 5xx, or network drops.
         const status = refreshError?.response?.status;
         if (status === 401 || status === 403) {
-          await clearAllSensitiveStorage();
+          await clearAllSensitiveStorage(`interceptor_refresh_http_${status}`);
           handleSessionExpiredRedirect();
         } else {
           const reason = refreshError instanceof NativeStorageUnavailableError
@@ -628,6 +642,11 @@ export const authAPI = {
   login: async (identifier: string, password: string) => {
     const res = await api.post('/api/auth/login', { identifier, password });
     if (res.data.token) {
+      diagLog('auth.login_ok', {
+        endpoint: 'login',
+        hasRefresh: Boolean(res.data.refreshToken),
+        native: Capacitor.isNativePlatform(),
+      });
       authGeneration += 1;
       inMemoryAccessToken = res.data.token;
       inMemoryUser = res.data.user || null;
@@ -646,6 +665,11 @@ export const authAPI = {
   register: async (name: string, email: string, mobileNumber: string, password: string, code: string) => {
     const res = await api.post('/api/auth/register', { name, email, mobileNumber, password, code });
     if (res.data.token) {
+      diagLog('auth.login_ok', {
+        endpoint: 'login',
+        hasRefresh: Boolean(res.data.refreshToken),
+        native: Capacitor.isNativePlatform(),
+      });
       authGeneration += 1;
       inMemoryAccessToken = res.data.token;
       inMemoryUser = res.data.user || null;
@@ -660,6 +684,11 @@ export const authAPI = {
   googleAuth: async (credential: string) => {
     const res = await api.post('/api/auth/google', { credential });
     if (res.data.token) {
+      diagLog('auth.login_ok', {
+        endpoint: 'login',
+        hasRefresh: Boolean(res.data.refreshToken),
+        native: Capacitor.isNativePlatform(),
+      });
       authGeneration += 1;
       inMemoryAccessToken = res.data.token;
       inMemoryUser = res.data.user || null;
@@ -719,7 +748,7 @@ export const authAPI = {
       } catch (err: any) {
         const status = err?.response?.status;
         if (status === 401 || status === 403) {
-          await clearAllSensitiveStorage();
+          await clearAllSensitiveStorage(`bootstrap_refresh_http_${status}`);
           return null;
         }
         // Preserve stored native refresh credentials on transient network/5xx failures

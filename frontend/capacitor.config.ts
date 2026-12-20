@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: 'Pulse',
   webDir: 'dist',
   server: {
-    androidScheme: 'capacitor',
+    androidScheme: 'https',
   },
   plugins: {
     CapacitorHttp: {

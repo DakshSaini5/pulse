@@ -85,6 +85,10 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 // Handles Android hardware back button and splash screen
 const NativeHandler: React.FC = () => {
   const navigate = useNavigate();
+  const navigateRef = React.useRef(navigate);
+  useEffect(() => {
+    navigateRef.current = navigate;
+  }, [navigate]);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
@@ -106,14 +110,14 @@ const NativeHandler: React.FC = () => {
 
     const listener = CapacitorApp.addListener('backButton', ({ canGoBack }) => {
       if (canGoBack) {
-        navigate(-1);
+        navigateRef.current(-1);
       } else {
         CapacitorApp.minimizeApp();
       }
     });
 
     return () => { listener.then(l => l.remove()); };
-  }, [navigate]);
+  }, []);
 
   return null;
 };

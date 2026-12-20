@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { PulseLogo } from '../components/PulseLogo';
 import { isNativeApp } from '@core/utils/platform';
+import { diagLog } from '@core/utils/diag';
 
 // Lightweight IntersectionObserver hook for 1-time scroll entrance animations
 const useInViewOnce = (threshold = 0.12) => {
@@ -15,6 +16,7 @@ const useInViewOnce = (threshold = 0.12) => {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    diagLog('ui.public_landing_mount', { native: isNativeApp });
     if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       setInView(true);
       return;
@@ -50,6 +52,7 @@ export const PublicLanding: React.FC = () => {
   const [cardsRef, cardsInView] = useInViewOnce(0.1);
 
   useEffect(() => {
+    diagLog('ui.public_landing_mount', { native: isNativeApp });
     if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       setHeroEntered(true);
       return;
