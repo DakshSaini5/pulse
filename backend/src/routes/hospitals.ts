@@ -29,8 +29,18 @@ function isV2ClassificationEnabled(): boolean {
 }
 
 function buildV23Classification(h: any) {
+  const tags: Record<string, string | undefined> = {};
+  if (h.tags && typeof h.tags === 'object') {
+    Object.assign(tags, h.tags);
+  }
+  if (!tags.emergency && h.emergencyStatus === 'SOURCE_REPORTED') {
+    tags.emergency = 'yes';
+  } else if (!tags.emergency && h.emergencyStatus === 'NONE') {
+    tags.emergency = 'no';
+  }
   return classifyFacilityV23({
     name: h.name || '',
+    tags,
     emergencyVerified: Boolean(h.emergencyVerified),
     emergencyHoursVerified: Boolean(h.hoursVerified),
     emergencyVerificationCurrent: h.emergencyStatus === 'VERIFIED_24X7',
@@ -236,7 +246,8 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
     return res.status(400).json({ message: 'Invalid location coordinates provided.' });
   }
 
-  const radius = maxDistance ? parseFloat(maxDistance as string) : 15; // default 15km
+  const rawRadius = maxDistance ? parseFloat(maxDistance as string) : 15;
+  const radius = Number.isFinite(rawRadius) ? Math.min(100, Math.max(1, rawRadius)) : 15; // bounded 1..100km
   const page = Math.max(1, parseInt(pageStr as string) || 1);
   // Increased limit from 20/50 to 150/300 so more hospitals appear on the map when radius increases
   const limit = Math.min(300, Math.max(1, parseInt(limitStr as string) || 150));
