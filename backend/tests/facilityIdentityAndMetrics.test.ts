@@ -83,6 +83,68 @@ describe('facilityIdentityResolver v2 — adversarial branch vs parent org prote
     expect(res.conflicts.length).toBeGreaterThan(0);
   });
 
+  it('does NOT double-count correlated locality and city tokens (e.g., Iritty + Iritty) or Indian states', () => {
+    const corr = resolveFacilityIdentity(
+      { id: 'c1', name: 'Amala Hospital', city: 'Iritty', locality: 'Iritty' },
+      { url: 'https://amalahospital.com/', pageTitle: 'Amala Hospital Iritty' }
+    );
+    expect(corr.branchSpecificSignalCount).toBe(1);
+    expect(corr.status).toBe('AMBIGUOUS');
+
+    const stateOnly = resolveFacilityIdentity(
+      { id: 's1', name: 'Apex Hospital', city: 'Gujarat', locality: 'Gujarat' },
+      { url: 'https://apexhospital.example/', pageTitle: 'Apex Hospital Gujarat' }
+    );
+    expect(stateOnly.branchSpecificSignalCount).toBe(0);
+    expect(stateOnly.status).toBe('MATCHED_PARENT_ORG_ONLY');
+  });
+
+  it('rejects former doctor affiliations (Accord #1), planned/discontinued services, hidden HTML, and dialysis-only Nephrology', () => {
+    const accord = evaluatePublicationEligibility({
+      excerpt: "Formerly a Professor in the Department of Pediatrics at Gujarat Adani Institute of Medical Sciences, Dr. Alka's expertise extends beyond clinical practice",
+      claimValue: 'Pediatrics',
+      identityStatus: 'MATCHED_BRANCH',
+      heuristicStrength: 0.85,
+      truncated: false,
+      relation: 'OFFERS_DEPARTMENT',
+    });
+    expect(accord.eligibleForPublication).toBe(false);
+    expect(accord.rejectionReasons).toContain('FORMER_DOCTOR_AFFILIATION');
+
+    const dialysisOnly = evaluatePublicationEligibility({
+      excerpt: 'Our facility offers 24 hour Dialysis Department and emergency care',
+      claimValue: 'Nephrology',
+      identityStatus: 'MATCHED_BRANCH',
+      heuristicStrength: 0.8,
+      truncated: false,
+      relation: 'OFFERS_DEPARTMENT',
+    });
+    expect(dialysisOnly.eligibleForPublication).toBe(false);
+    expect(dialysisOnly.rejectionReasons).toContain('DIALYSIS_ONLY_NOT_NEPHROLOGY');
+
+    expect(
+      evaluatePublicationEligibility({
+        excerpt: 'Cardiology department coming soon in 2027',
+        claimValue: 'Cardiology',
+        identityStatus: 'MATCHED_BRANCH',
+        heuristicStrength: 0.9,
+        truncated: false,
+        relation: 'OFFERS_DEPARTMENT',
+      }).rejectionReasons
+    ).toContain('PLANNED_OR_UPCOMING');
+
+    expect(
+      evaluatePublicationEligibility({
+        excerpt: '<!-- Cardiology department -->',
+        claimValue: 'Cardiology',
+        identityStatus: 'MATCHED_BRANCH',
+        heuristicStrength: 0.9,
+        truncated: false,
+        relation: 'OFFERS_DEPARTMENT',
+      }).rejectionReasons
+    ).toContain('HIDDEN_OR_COMMENT_HTML');
+  });
+
   it('confirms MATCHED_BRANCH when >= 2 independent branch signals agree without conflict', () => {
     const res = resolveFacilityIdentity(
       { id: 'ok1', name: 'Accord Multi Speciality Hospital', city: 'Bhuj', locality: 'Bhuj', postalCode: '370001', phone: '02832-255000' },

@@ -52,11 +52,20 @@ const STOP_WORDS = new Set([
   'city', 'new', 'area', 'road', 'near', 'opp', 'opposite',
 ]);
 
+const INDIAN_STATES = new Set([
+  'andhra', 'pradesh', 'arunachal', 'assam', 'bihar', 'chhattisgarh', 'goa', 'gujarat',
+  'haryana', 'himachal', 'jharkhand', 'karnataka', 'kerala', 'madhya', 'maharashtra',
+  'manipur', 'meghalaya', 'mizoram', 'nagaland', 'odisha', 'orissa', 'punjab', 'rajasthan',
+  'sikkim', 'tamil', 'nadu', 'telangana', 'tripura', 'uttar', 'uttarakhand', 'west', 'bengal',
+  'delhi', 'chandigarh', 'puducherry', 'ladakh', 'jammu', 'kashmir', 'lakshadweep',
+]);
+
 function normalizeText(input?: string | null): string {
   return (input || '')
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    // Preserve Unicode combining marks (\p{M}) required for Devanagari & regional Indian scripts
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -169,26 +178,31 @@ export function resolveFacilityIdentity(
     }
   }
 
-  // 4. Locality / branch address token check (title/URL OR exact token match in body)
-  const localityTokens = tokenizeExact(target.locality, true).filter((t) => t.length >= 3);
-  const localityMatches = localityTokens.filter((t) => combinedTokenSet.has(t) || domainCompact.includes(t));
+  // 4. Locality / branch address token check (exclude states, track counted tokens to prevent double-counting with city!)
+  const countedBranchGeoTokens = new Set<string>();
+  const localityTokens = tokenizeExact(target.locality, true).filter((t) => t.length >= 3 && !INDIAN_STATES.has(t));
+  const localityMatches = localityTokens.filter((t) => combinedTokenSet.has(t));
   if (localityMatches.length > 0) {
+    localityMatches.forEach((t) => countedBranchGeoTokens.add(t));
     score += 0.2;
     branchSignals += 1;
     matchedSignals.push(`locality_exact:${localityMatches.slice(0, 3).join(',')}`);
   }
 
-  // 5. City token check (title/URL city counts stronger than incidental body mention)
-  const cityTokens = tokenizeExact(target.city, true).filter((t) => t.length >= 3);
-  const cityInTitleUrl = cityTokens.some((ct) => titleDomainTokenSet.has(ct) || domainCompact.includes(ct));
-  const cityInBody = cityTokens.some((ct) => combinedTokenSet.has(ct));
+  // 5. City token check (exclude states AND do NOT double-count tokens already counted as locality!)
+  const cityTokens = tokenizeExact(target.city, true).filter((t) => t.length >= 3 && !INDIAN_STATES.has(t));
+  const novelCityTokens = cityTokens.filter((ct) => !countedBranchGeoTokens.has(ct));
+  const cityInTitleUrl = novelCityTokens.some((ct) => titleDomainTokenSet.has(ct));
+  const cityInBody = novelCityTokens.some((ct) => combinedTokenSet.has(ct));
   if (cityInTitleUrl) {
+    novelCityTokens.forEach((t) => countedBranchGeoTokens.add(t));
     score += 0.25;
     branchSignals += 1;
-    matchedSignals.push(`city_title_or_url:${cityTokens.join(',')}`);
+    matchedSignals.push(`city_title_or_url:${novelCityTokens.join(',')}`);
   } else if (cityInBody) {
-    score += 0.1;
-    matchedSignals.push(`city_body_only:${cityTokens.join(',')}`);
+    matchedSignals.push(`city_body_only:${novelCityTokens.join(',')}`);
+  } else if (cityTokens.length > 0 && novelCityTokens.length === 0) {
+    matchedSignals.push(`city_correlated_with_locality:${cityTokens.join(',')}`);
   }
 
   // 6. Non-shared phone suffix match (rejects 1800/1860 toll-free chain numbers!)

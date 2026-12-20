@@ -13,13 +13,19 @@
  */
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import { PrismaClient } from '@prisma/client';
 import { safeFetchPublicHtml, extractContextAwareAssertions } from '../services/c2EvidenceExtractor';
 import { resolveFacilityIdentity } from '../services/facilityIdentityResolver';
 
-dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+function writeFileAtomic(filePath: string, content: string): string {
+  const tmp = `${filePath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  fs.renameSync(tmp, filePath);
+  return crypto.createHash('sha256').update(content).digest('hex');
+}
 
 export const EnrichedClaimSchema = z.object({
   facilityId: z.string().min(1),
@@ -47,25 +53,46 @@ export const EnrichedClaimSchema = z.object({
 
 export type EnrichedClaim = z.infer<typeof EnrichedClaimSchema>;
 
+const FORMER_AFFILIATION_RE = /\b(formerly|previously|ex[-\s]|alumni|former\s+professor|professor\s+in\s+the\s+department\s+of|trained\s+at)\b/i;
+const PLANNED_OR_UPCOMING_RE = /\b(coming\s+soon|upcoming|planned|proposed|opening\s+soon|to\s+be\s+launched|under\s+construction)\b/i;
+const NEGATED_OR_DISCONTINUED_RE = /\b(no\s+longer|discontinued|not\s+available|temporarily\s+closed|permanently\s+closed|shut\s+down)\b/i;
+const HIDDEN_OR_COMMENT_RE = /<!--|display\s*:\s*none|visibility\s*:\s*hidden/i;
+
 export function evaluatePublicationEligibility(params: {
   excerpt: string;
+  claimValue?: string;
   identityStatus: EnrichedClaim['identityStatus'];
   heuristicStrength: number;
   truncated: boolean;
   relation: string;
-}): { evidenceStatus: EnrichedClaim['evidenceStatus']; eligibleForPublication: boolean } {
-  const hasRealExcerpt = params.excerpt.trim().length >= 8;
-  const isStrictDept = params.relation === 'OFFERS_DEPARTMENT' || params.relation === 'OFFERS_SERVICE';
-  const eligible =
-    hasRealExcerpt &&
-    isStrictDept &&
-    params.identityStatus === 'MATCHED_BRANCH' &&
-    params.heuristicStrength >= 0.65 &&
-    !params.truncated;
+}): { evidenceStatus: EnrichedClaim['evidenceStatus']; eligibleForPublication: boolean; rejectionReasons: string[] } {
+  const ex = (params.excerpt || '').trim();
+  const rejectionReasons: string[] = [];
 
+  if (ex.length < 8) rejectionReasons.push('EMPTY_OR_TOO_SHORT_EXCERPT');
+  if (params.relation !== 'OFFERS_DEPARTMENT' && params.relation !== 'OFFERS_SERVICE') rejectionReasons.push('NON_DEPARTMENT_RELATION');
+  if (params.identityStatus !== 'MATCHED_BRANCH') rejectionReasons.push(`IDENTITY_${params.identityStatus}`);
+  if (params.heuristicStrength < 0.65) rejectionReasons.push('LOW_HEURISTIC_STRENGTH');
+  if (params.truncated) rejectionReasons.push('TRUNCATED_HTML_CONTEXT');
+  if (FORMER_AFFILIATION_RE.test(ex)) rejectionReasons.push('FORMER_DOCTOR_AFFILIATION');
+  if (PLANNED_OR_UPCOMING_RE.test(ex)) rejectionReasons.push('PLANNED_OR_UPCOMING');
+  if (NEGATED_OR_DISCONTINUED_RE.test(ex)) rejectionReasons.push('NEGATED_OR_DISCONTINUED');
+  if (HIDDEN_OR_COMMENT_RE.test(ex)) rejectionReasons.push('HIDDEN_OR_COMMENT_HTML');
+
+  // Dialysis alone MUST NOT establish a Nephrology department!
+  if (
+    (params.claimValue || '').toLowerCase() === 'nephrology' &&
+    /\bdialysis\b/i.test(ex) &&
+    !/\b(nephrol\w*|kidney)\b/i.test(ex)
+  ) {
+    rejectionReasons.push('DIALYSIS_ONLY_NOT_NEPHROLOGY');
+  }
+
+  const eligible = rejectionReasons.length === 0;
   return {
     evidenceStatus: eligible ? 'SOURCE_REPORTED' : 'UNKNOWN',
     eligibleForPublication: eligible,
+    rejectionReasons,
   };
 }
 
@@ -141,6 +168,7 @@ export function computeBatchMetricsFromClaims(claims: EnrichedClaim[], meta: {
 }
 
 async function main() {
+  dotenv.config({ path: path.resolve(__dirname, '../../.env') });
   const dbUrl = process.env.DIRECT_URL || process.env.DATABASE_URL || '';
   if (!dbUrl) throw new Error('Missing DIRECT_URL or DATABASE_URL');
   const maxRows = process.env.ENRICH_MAX_ROWS ? parseInt(process.env.ENRICH_MAX_ROWS, 10) : 500;
@@ -259,6 +287,7 @@ async function main() {
           const excerpt = (a.excerpt || '').trim().slice(0, 260);
           const { evidenceStatus, eligibleForPublication } = evaluatePublicationEligibility({
             excerpt,
+            claimValue: a.specialtyOrService,
             identityStatus: idRes.status,
             heuristicStrength: idRes.heuristicStrength,
             truncated: cached.truncated,
@@ -294,18 +323,21 @@ async function main() {
     );
   }
 
-  fs.writeFileSync(claimsPath, claims.map((c) => JSON.stringify(c)).join('\n') + (claims.length ? '\n' : ''));
-  const metrics = computeBatchMetricsFromClaims(claims, {
-    totalMultiSuperInProd: totalMultiRes[0].cnt,
-    withWebsiteInProd: withWebRes[0].cnt,
-    batchAttempted: hospitals.length,
-    fetchOk,
-    fetchFail,
-    truncatedPages,
-    identityCounts,
-    elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
-  });
-  fs.writeFileSync(metricsPath, JSON.stringify(metrics, null, 2));
+  const claimsSha256 = writeFileAtomic(claimsPath, claims.map((c) => JSON.stringify(c)).join('\n') + (claims.length ? '\n' : ''));
+  const metrics = {
+    ...computeBatchMetricsFromClaims(claims, {
+      totalMultiSuperInProd: totalMultiRes[0].cnt,
+      withWebsiteInProd: withWebRes[0].cnt,
+      batchAttempted: hospitals.length,
+      fetchOk,
+      fetchFail,
+      truncatedPages,
+      identityCounts,
+      elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+    }),
+    claimsSha256,
+  };
+  writeFileAtomic(metricsPath, JSON.stringify(metrics, null, 2));
   console.log(JSON.stringify(metrics, null, 2));
 }
 
