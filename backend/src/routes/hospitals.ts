@@ -17,6 +17,7 @@ import { authenticateToken, AuthenticatedRequest } from '../middleware/auth';
 import { generalLimiter } from '../middleware/rateLimiter';
 import { hospitalService } from '../services/HospitalService';
 import { findMappedSpecialty, findMatchingTests } from '../utils/intentMapper';
+import { classifyFacilityV23, interpretHealthcareQuery } from '../services/v2_3Classifier';
 import { z } from 'zod';
 import https from 'https';
 
@@ -415,6 +416,47 @@ router.get('/', generalLimiter, async (req: AuthenticatedRequest, res: Response)
       scored = scored.filter((h: any) => h.emergencyAvailable === true);
     }
 
+    // Release C v2.3 multi-dimensional taxonomy & multilingual query filter (strictly behind ENABLE_V2_CLASSIFICATION=true)
+    if (isV2ClassificationEnabled()) {
+      const qi = interpretHealthcareQuery(String(req.query.query || req.query.q || req.query.specialty || ''));
+      scored = scored
+        .map((h: any) => {
+          const v23 = classifyFacilityV23({
+            name: h.name,
+            emergencyVerified: h.emergencyVerified,
+            emergencyStatus: h.emergencyStatus,
+          });
+          if (v23.excludeFromHumanDiscovery) return null;
+          if (qi.medicalSystems.length > 0 && !qi.medicalSystems.some((ms) => v23.medicalSystems.includes(ms))) {
+            return null;
+          }
+          if (qi.ownership === 'GOVERNMENT' && v23.ownership !== 'GOVERNMENT') {
+            return null;
+          }
+          const matchedProcOrDiag =
+            qi.procedures.some((pr) => v23.procedures.includes(pr)) ||
+            qi.diagnostics.some((dg) => v23.diagnostics.includes(dg));
+          const boost = matchedProcOrDiag ? 15 : qi.specialties.some((sp) => v23.specialties.includes(sp)) ? 8 : 0;
+          return {
+            ...h,
+            recommendationScore: (h.recommendationScore || 0) + boost,
+            classificationV23: {
+              facilityType: v23.facilityType,
+              ownership: v23.ownership,
+              medicalSystems: v23.medicalSystems,
+              specialties: v23.specialties,
+              diagnostics: v23.diagnostics,
+              procedures: v23.procedures,
+              emergencyCapability: v23.emergencyCapability,
+              evidenceStatus: v23.evidenceStatus,
+              confidence: v23.confidence,
+              version: v23.version,
+            },
+          };
+        })
+        .filter((h: any): h is NonNullable<typeof h> => h !== null);
+    }
+
     if (sortMode === 'distance') {
       scored.sort((a: any, b: any) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
     } else if (sortMode === 'rating') {
@@ -657,14 +699,14 @@ router.get('/data-sources', (_req: Request, res: Response) => {
     primarySource: 'https://download.geofabrik.de/asia/india-latest.osm.pbf',
     derivedDatasetVersion: 'pulse-osm-derived-v1',
     publicFieldsAllowlist: [
-      'externalId',
+      'externalSourceId',
       'osmType',
       'name',
       'address',
       'latitude',
       'longitude',
       'facilityType',
-      'dataSource',
+      'source',
       'sourceLicense',
       'observedAt',
     ],

@@ -2,6 +2,7 @@
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
+  setupFiles: ['<rootDir>/tests/jestSafetySetup.ts'],
   testMatch: ['**/**/*.test.ts'],
   verbose: true,
   forceExit: true,

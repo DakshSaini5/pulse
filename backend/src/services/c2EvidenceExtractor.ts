@@ -182,6 +182,7 @@ export interface SafeFetchOptions {
   timeoutMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
+  allowTruncate?: boolean;
   /** Test seam ONLY — never allow private IPs unless explicitly enabled by unit tests. */
   _testAllowLoopback?: boolean;
   _testLookup?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
@@ -304,13 +305,21 @@ export async function safeFetchPublicHtml(
           let totalBytes = 0;
           const chunks: Buffer[] = [];
           res.on('data', (chunk: Buffer) => {
-            totalBytes += chunk.length;
-            if (totalBytes > maxBytes) {
+            if (totalBytes + chunk.length > maxBytes) {
+              if (options?.allowTruncate) {
+                const remain = Math.max(0, maxBytes - totalBytes);
+                if (remain > 0) chunks.push(chunk.subarray(0, remain));
+                res.destroy();
+                req.destroy();
+                finish({ kind: 'done', status, text: Buffer.concat(chunks).toString('utf8') });
+                return;
+              }
               res.destroy();
               req.destroy();
               finish({ kind: 'error', status, text: '', error: 'RESPONSE_TOO_LARGE' });
               return;
             }
+            totalBytes += chunk.length;
             chunks.push(chunk);
           });
           res.on('end', () => {
