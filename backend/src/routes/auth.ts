@@ -20,6 +20,8 @@ import {
 import { authenticateToken, AuthenticatedRequest } from '../middleware/auth';
 import {
   reserveOTPCooldown,
+  releaseOTPCooldown,
+  generateSecureOTP,
   createOTPChallenge,
   verifyAndConsumeOTP,
   recordFailedLogin,
@@ -30,6 +32,7 @@ import {
   getUserTokenVersion,
   incrementUserTokenVersion,
 } from '../utils/accountSecurity';
+import { sendTransactionalEmail } from '../services/emailService';
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET!;
@@ -90,8 +93,8 @@ const ADMIN_EMAILS = process.env.ADMIN_EMAILS
   ? process.env.ADMIN_EMAILS.split(',').map(e => e.trim().toLowerCase()) 
   : [];
 
-// Helper to generate 6-digit numeric code
-const generateOTP = () => Math.floor(100000 + Math.random() * 900000).toString();
+// Helper to generate cryptographically secure 6-digit numeric code (preserves leading zeros)
+const generateOTP = () => generateSecureOTP();
 
 // POST /api/auth/register/send-otp
 router.post('/register/send-otp', otpSendIpLimiter, otpSendLimiter, async (req: Request, res: Response) => {
@@ -125,62 +128,56 @@ router.post('/register/send-otp', otpSendIpLimiter, otpSendLimiter, async (req: 
     const otpRecord = await createOTPChallenge(emailLower, code, expiresAt, 'REGISTRATION');
 
     if (process.env.NODE_ENV === 'development') {
-      console.log(`✉️ [REGISTRATION OTP] Sent to ${emailLower}: ${code}`);
+      console.log(`✉️ [REGISTRATION OTP] Sent to ${emailLower}`);
     } else {
-      console.log(`✉️ [REGISTRATION OTP] Generated for ${emailLower}`);
+      console.log(`✉️ [REGISTRATION OTP] Generated for registration flow`);
     }
 
-    const resendApiKey = process.env.RESEND_API_KEY;
-    let sentViaResend = false;
-    if (resendApiKey) {
-      try {
-        const response = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${resendApiKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            from: process.env.SENDER_EMAIL || 'Pulse Security <security@resend.dev>',
-            to: emailLower,
-            subject: 'Pulse Account Verification Code',
-            html: `
-              <div style="font-family: sans-serif; padding: 24px; max-width: 480px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 16px;">
-                <h2 style="color: #1E60D5; margin-bottom: 8px;">Verify Your Email Address</h2>
-                <p style="color: #475569; font-size: 14px;">Welcome to Pulse! Use the verification code below to verify your email and complete registration:</p>
-                <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; padding: 16px; text-align: center; border-radius: 8px; margin: 20px 0;">
-                  <span style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #0f172a;">${code}</span>
-                </div>
-                <p style="color: #64748b; font-size: 12px; margin-top: 16px;">This verification code will expire in 15 minutes. If you did not register for a Pulse account, you can safely ignore this email.</p>
-              </div>
-            `
-          })
-        });
+    const emailResult = await sendTransactionalEmail({
+      to: emailLower,
+      subject: 'Pulse Account Verification Code',
+      idempotencyKey: `reg-otp-${otpRecord.id}`,
+      tags: [{ name: 'flow', value: 'registration_otp' }],
+      html: `
+        <div style="font-family: sans-serif; padding: 24px; max-width: 480px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 16px;">
+          <h2 style="color: #1A3BAA; margin-bottom: 8px;">Verify Your Email Address</h2>
+          <p style="color: #475569; font-size: 14px;">Welcome to Pulse! Use the verification code below to verify your email and complete registration:</p>
+          <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; padding: 16px; text-align: center; border-radius: 8px; margin: 20px 0;">
+            <span style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #0f172a;">${code}</span>
+          </div>
+          <p style="color: #64748b; font-size: 12px; margin-top: 16px;">This verification code will expire in 15 minutes. If you did not register for a Pulse account, you can safely ignore this email.</p>
+        </div>
+      `,
+    });
 
-        if (response.ok) {
-          sentViaResend = true;
-        } else {
-          const errData = await response.json();
-          console.error('Resend registration OTP delivery failed:', errData);
-        }
-      } catch (emailErr) {
-        console.error('Resend registration OTP delivery exception:', emailErr);
-      }
-    }
-
-    if (!sentViaResend) {
-      console.warn(`[WARNING] Resend API failed. Email was not delivered to ${emailLower}`);
+    if (!emailResult.ok) {
+      console.error(`[EMAIL] Registration OTP failed: reason=${emailResult.reason} status=${emailResult.status} error=${emailResult.errorName}`);
       await prisma.oTPVerification.deleteMany({ where: { id: otpRecord.id } });
-      return res.status(502).json({
-        message: 'Failed to deliver verification email. Please try again later.'
+      await releaseOTPCooldown(emailLower, 'REGISTRATION').catch(() => {});
+      const isUnavailable = emailResult.reason === 'MISSING_CONFIG' || emailResult.reason === 'RATE_LIMITED';
+      return res.status(isUnavailable ? 503 : 502).json({
+        message: isUnavailable
+          ? 'Email verification is temporarily unavailable. Please try again later.'
+          : "We couldn't send your verification code. Please try again.",
+        code: emailResult.reason,
       });
     }
 
-    return res.json({ 
-      message: 'Verification OTP has been sent to your email.'
+    return res.json({
+      message: 'Verification OTP has been sent to your email.',
     });
   } catch (err: any) {
-    console.error('Request registration email OTP error:', err);
+    if (err?.code === 'MISSING_OTP_HMAC_SECRET' || err?.status === 503) {
+      console.error('[CRITICAL] Registration OTP aborted: OTP_HMAC_SECRET is not configured.');
+      if (req.body?.email) {
+        await releaseOTPCooldown(normalizeEmail(String(req.body.email)), 'REGISTRATION').catch(() => {});
+      }
+      return res.status(503).json({
+        message: 'Email verification is temporarily unavailable. Please try again later.',
+        code: 'EMAIL_SERVICE_UNAVAILABLE',
+      });
+    }
+    console.error('Request registration email OTP error:', err?.name || 'Error');
     return res.status(500).json({ message: 'Internal server error requesting verification code.' });
   }
 });
@@ -442,56 +439,39 @@ router.post('/forgot-password/request-email', otpSendIpLimiter, otpSendLimiter, 
     // Create challenge scoped to PASSWORD_RESET & set independent cooldown
     const otpRecord = await createOTPChallenge(emailLower, code, expiresAt, 'PASSWORD_RESET');
 
-    // Send email using Resend API (or fallback to console log for local dev)
     if (process.env.NODE_ENV === 'development') {
-      console.log(`✉️ [EMAIL OTP] Sent to ${emailLower}: ${code}`);
+      console.log(`✉️ [EMAIL OTP] Sent to ${emailLower}`);
     } else {
-      console.log(`✉️ [EMAIL OTP] Generated for ${emailLower}`);
+      console.log('✉️ [EMAIL OTP] Generated for password recovery flow');
     }
 
-    const resendApiKey = process.env.RESEND_API_KEY;
-    let sentViaResend = false;
-    if (resendApiKey) {
-      try {
-        const response = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${resendApiKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            from: process.env.SENDER_EMAIL || 'Pulse Security <security@resend.dev>', // Resend sandbox default or custom verified domain
-            to: emailLower,
-            subject: 'Pulse Account Recovery Code',
-            html: `
-              <div style="font-family: sans-serif; padding: 24px; max-width: 480px; margin: 0 auto; border: 1px solid #e2e8f0; rounded-corners: 16px;">
-                <h2 style="color: #ef4444; margin-bottom: 8px;">Pulse Password Recovery</h2>
-                <p style="color: #475569; font-size: 14px;">You requested a password reset for your Pulse account. Use the code below to complete the recovery process:</p>
-                <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; padding: 16px; text-align: center; border-radius: 8px; margin: 20px 0;">
-                  <span style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #0f172a;">${code}</span>
-                </div>
-                <p style="color: #64748b; font-size: 12px; margin-top: 16px;">This verification code will expire in 10 minutes. If you did not initiate this request, you can safely ignore this email.</p>
-              </div>
-            `
-          })
-        });
+    const emailResult = await sendTransactionalEmail({
+      to: emailLower,
+      subject: 'Pulse Account Recovery Code',
+      idempotencyKey: `reset-otp-${otpRecord.id}`,
+      tags: [{ name: 'flow', value: 'password_reset_otp' }],
+      html: `
+        <div style="font-family: sans-serif; padding: 24px; max-width: 480px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 16px;">
+          <h2 style="color: #1A3BAA; margin-bottom: 8px;">Pulse Password Recovery</h2>
+          <p style="color: #475569; font-size: 14px;">You requested a password reset for your Pulse account. Use the code below to complete the recovery process:</p>
+          <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; padding: 16px; text-align: center; border-radius: 8px; margin: 20px 0;">
+            <span style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #0f172a;">${code}</span>
+          </div>
+          <p style="color: #64748b; font-size: 12px; margin-top: 16px;">This verification code will expire in 10 minutes. If you did not initiate this request, you can safely ignore this email.</p>
+        </div>
+      `,
+    });
 
-        if (response.ok) {
-          sentViaResend = true;
-        } else {
-          const errData = await response.json();
-          console.error('Resend delivery failed:', errData);
-        }
-      } catch (emailErr) {
-        console.error('Resend service delivery exception:', emailErr);
-      }
-    }
-
-    if (!sentViaResend) {
-      console.warn(`[WARNING] Resend API failed. Email was not delivered to ${emailLower}`);
+    if (!emailResult.ok) {
+      console.error(`[EMAIL] Password reset OTP failed: reason=${emailResult.reason} status=${emailResult.status} error=${emailResult.errorName}`);
       await prisma.oTPVerification.deleteMany({ where: { id: otpRecord.id } });
-      return res.status(502).json({
-        message: 'Failed to deliver verification email. Please try again later.'
+      await releaseOTPCooldown(emailLower, 'PASSWORD_RESET').catch(() => {});
+      const isUnavailable = emailResult.reason === 'MISSING_CONFIG' || emailResult.reason === 'RATE_LIMITED';
+      return res.status(isUnavailable ? 503 : 502).json({
+        message: isUnavailable
+          ? 'Email verification is temporarily unavailable. Please try again later.'
+          : "We couldn't send your verification code. Please try again.",
+        code: emailResult.reason,
       });
     }
 
@@ -499,7 +479,17 @@ router.post('/forgot-password/request-email', otpSendIpLimiter, otpSendLimiter, 
       message: 'If an account exists with this email, a verification code has been sent.'
     });
   } catch (err: any) {
-    console.error('Request email OTP error:', err);
+    if (err?.code === 'MISSING_OTP_HMAC_SECRET' || err?.status === 503) {
+      console.error('[CRITICAL] Password reset OTP aborted: OTP_HMAC_SECRET is not configured.');
+      if (req.body?.email) {
+        await releaseOTPCooldown(normalizeEmail(String(req.body.email)), 'PASSWORD_RESET').catch(() => {});
+      }
+      return res.status(503).json({
+        message: 'Email verification is temporarily unavailable. Please try again later.',
+        code: 'EMAIL_SERVICE_UNAVAILABLE',
+      });
+    }
+    console.error('Request email OTP error:', err?.name || 'Error');
     return res.status(500).json({ message: 'Internal server error requesting code.' });
   }
 });

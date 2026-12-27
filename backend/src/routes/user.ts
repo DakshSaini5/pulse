@@ -10,11 +10,14 @@ import * as bcrypt from 'bcryptjs';
 import { extractPublicId, destroyCloudinaryAsset } from '../utils/fileSecurity';
 import {
   reserveOTPCooldown,
+  releaseOTPCooldown,
+  generateSecureOTP,
   createOTPChallenge,
   verifyAndConsumeOTP,
   normalizeEmail,
   incrementUserTokenVersion,
 } from '../utils/accountSecurity';
+import { sendTransactionalEmail } from '../services/emailService';
 
 const router = express.Router();
 
@@ -124,8 +127,8 @@ router.post('/request-email-change', authenticateToken, async (req: Authenticate
       });
     }
 
-    // Generate a 6-digit OTP
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate a cryptographically secure 6-digit OTP (preserves leading zeros)
+    const code = generateSecureOTP();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
 
     const userId = req.user!.id;
@@ -134,51 +137,48 @@ router.post('/request-email-change', authenticateToken, async (req: Authenticate
     const otpRecord = await createOTPChallenge(normalizedEmail, code, expiresAt, 'EMAIL_CHANGE', userId);
 
     if (process.env.NODE_ENV === 'development') {
-      console.log(`📧 [EMAIL CHANGE OTP] ${req.user!.id} → new email ${normalizedEmail}: ${code}`);
+      console.log(`📧 [EMAIL CHANGE OTP] Generated for user ${req.user!.id}`);
     } else {
       console.log(`📧 [EMAIL CHANGE OTP] Generated for user ${req.user!.id}`);
     }
 
-    // Send via Resend if configured
-    const resendApiKey = process.env.RESEND_API_KEY;
-    let sentViaResend = false;
-    if (resendApiKey) {
-      try {
-        const response = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${resendApiKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            from: process.env.SENDER_EMAIL || 'Pulse Security <security@resend.dev>',
-            to: normalizedEmail,
-            subject: 'Verify your new Pulse email address',
-            html: `<div style="font-family:sans-serif;padding:24px;max-width:480px;margin:0 auto;">
-              <h2 style="color:#ef4444;">Email Change Verification</h2>
-              <p>Your verification code to confirm the new email address on your Pulse account is:</p>
-              <div style="font-size:36px;font-weight:900;letter-spacing:12px;color:#1e293b;text-align:center;padding:16px 0;">${code}</div>
-              <p style="color:#64748b;font-size:12px;">This code expires in 15 minutes. If you did not request this change, please ignore this email.</p>
-            </div>`
-          })
-        });
-        if (response.ok) {
-          sentViaResend = true;
-        } else {
-          console.error('Resend email change delivery failed');
-        }
-      } catch (emailErr) {
-        console.error('Failed to send email change OTP via Resend:', emailErr);
-      }
-    }
+    const emailResult = await sendTransactionalEmail({
+      to: normalizedEmail,
+      subject: 'Verify your new Pulse email address',
+      idempotencyKey: `email-change-otp-${otpRecord.id}`,
+      tags: [{ name: 'flow', value: 'email_change_otp' }],
+      html: `<div style="font-family:sans-serif;padding:24px;max-width:480px;margin:0 auto;">
+        <h2 style="color:#1A3BAA;">Email Change Verification</h2>
+        <p>Your verification code to confirm the new email address on your Pulse account is:</p>
+        <div style="font-size:36px;font-weight:900;letter-spacing:12px;color:#1e293b;text-align:center;padding:16px 0;">${code}</div>
+        <p style="color:#64748b;font-size:12px;">This code expires in 15 minutes. If you did not request this change, please ignore this email.</p>
+      </div>`,
+    });
 
-    if (!sentViaResend && process.env.NODE_ENV === 'production') {
+    if (!emailResult.ok && process.env.NODE_ENV === 'production') {
+      console.error(`[EMAIL] Email change OTP failed: reason=${emailResult.reason} status=${emailResult.status} error=${emailResult.errorName}`);
       await prisma.oTPVerification.deleteMany({ where: { id: otpRecord.id } });
-      return res.status(502).json({
-        message: 'Failed to deliver verification email. Please try again later.'
+      await releaseOTPCooldown(normalizedEmail, 'EMAIL_CHANGE').catch(() => {});
+      const isUnavailable = emailResult.reason === 'MISSING_CONFIG' || emailResult.reason === 'RATE_LIMITED';
+      return res.status(isUnavailable ? 503 : 502).json({
+        message: isUnavailable
+          ? 'Email verification is temporarily unavailable. Please try again later.'
+          : "We couldn't send your verification code. Please try again.",
+        code: emailResult.reason,
       });
     }
 
     return res.json({ message: `Verification code sent to ${normalizedEmail}. Please check your inbox.` });
-  } catch (err) {
-    console.error('Error in request-email-change:', err);
+  } catch (err: any) {
+    if (err?.code === 'MISSING_OTP_HMAC_SECRET' || err?.status === 503) {
+      console.error('[CRITICAL] Email change OTP aborted: OTP_HMAC_SECRET is not configured.');
+      await releaseOTPCooldown(normalizedEmail, 'EMAIL_CHANGE').catch(() => {});
+      return res.status(503).json({
+        message: 'Email verification is temporarily unavailable. Please try again later.',
+        code: 'EMAIL_SERVICE_UNAVAILABLE',
+      });
+    }
+    console.error('Error in request-email-change:', err?.name || 'Error');
     return res.status(500).json({ message: 'Failed to send verification code.' });
   }
 });

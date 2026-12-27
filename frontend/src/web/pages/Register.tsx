@@ -96,13 +96,13 @@ export const Register: React.FC = () => {
     try {
       const res = await authAPI.sendRegisterOTP(email);
       setStep('OTP');
-      setResendCooldown(30);
+      setResendCooldown(60);
       
       if (res.devOtpFallback) {
         toast.success(`DEV MODE OTP: ${res.devOtpFallback}`, { duration: 8000 });
       }
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Failed to send verification code. Please check your email.');
+      setError(err.response?.data?.message || "We couldn't send your verification code. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -113,9 +113,9 @@ export const Register: React.FC = () => {
     setError(null);
     try {
       await authAPI.sendRegisterOTP(email);
-      setResendCooldown(30);
+      setResendCooldown(60);
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Failed to send verification code.');
+      setError(err.response?.data?.message || "We couldn't send your verification code. Please try again.");
     } finally {
       setLoading(false);
     }

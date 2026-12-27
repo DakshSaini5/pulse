@@ -48,6 +48,12 @@ if (process.env.NODE_ENV === 'production') {
     console.error(`[FATAL] Missing required environment variables: ${missing.join(', ')}`);
     process.exit(1);
   }
+  if (!process.env.OTP_HMAC_SECRET || !process.env.OTP_HMAC_SECRET.trim()) {
+    console.error('[CRITICAL] OTP_HMAC_SECRET is missing — email OTP endpoints will return 503 until configured in Railway Variables.');
+  }
+  if (String(process.env.SENDER_EMAIL || '').toLowerCase().includes('@resend.dev')) {
+    console.warn('[WARNING] SENDER_EMAIL uses a Resend sandbox address (@resend.dev); delivery to ordinary user emails will be restricted.');
+  }
 }
 
 // Setup security firewalls & middlewares

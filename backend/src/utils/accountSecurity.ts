@@ -16,11 +16,37 @@ export function getOTPHmacSecret(): string {
   const secret = process.env.OTP_HMAC_SECRET;
   if (!secret) {
     if (process.env.NODE_ENV === 'production') {
-      throw new Error('FATAL: OTP_HMAC_SECRET environment variable is not set. Cannot run in production.');
+      const err: any = new Error('OTP_HMAC_SECRET environment variable is not set.');
+      err.code = 'MISSING_OTP_HMAC_SECRET';
+      err.status = 503;
+      throw err;
     }
     return 'pulse-development-otp-hmac-secret-key-32-chars-minimum!';
   }
   return secret;
+}
+
+/**
+ * Generates a cryptographically secure 6-digit numeric OTP code,
+ * preserving leading zeros (e.g. "004219").
+ */
+export function generateSecureOTP(): string {
+  return crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
+}
+
+/**
+ * Releases a previously reserved OTP cooldown (e.g. when email delivery fails
+ * before any code reached the user, so the user is not falsely locked out).
+ */
+export async function releaseOTPCooldown(
+  email: string,
+  purpose: OTPPurpose
+): Promise<void> {
+  const emailLower = normalizeEmail(email);
+  const cooldownKey = `cooldown:${purpose}:${emailLower}`;
+  await prisma.accountLockout.deleteMany({
+    where: { identifier: cooldownKey },
+  });
 }
 
 /**
