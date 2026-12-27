@@ -20,6 +20,7 @@ import { Capacitor } from '@capacitor/core';
 import { isNativeApp, useKeyboardActive } from '@core/utils/platform';
 
 import { PublicLanding } from './PublicLanding';
+import { HealthEssentialsSection } from '../components/HealthEssentialsSection';
 
 const toTitleCase = (str: string): string => {
   if (!str) return '';
@@ -41,6 +42,23 @@ export const Landing: React.FC = () => {
   const [panicLoading, setPanicLoading] = useState(false);
   const [contactsLoading, setContactsLoading] = useState(true);
   const isKeyboardActive = useKeyboardActive();
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1024
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const searchPlaceholder =
+    viewportWidth < 360
+      ? 'Hospitals, specialties'
+      : viewportWidth < 640
+        ? 'Search hospitals, specialties'
+        : 'Search hospitals, specialties, or tests (e.g. Blood test, Sugar test)...';
 
   // Global user location hook
   const { latitude: lat, longitude: lng, label: cityName, locationStatus, hasUsableLocation, isRefreshing, requestGPSLocation } = useUserLocation();
@@ -261,20 +279,27 @@ export const Landing: React.FC = () => {
         />
 
         <div className="w-full max-w-7xl mx-auto px-4 py-8 space-y-8 animate-in fade-in duration-500">
-          {/* Action Required Banner */}
+          {/* Emergency Contacts Reminder Banner */}
           {isNativeApp && !contactsLoading && contacts.length === 0 && !showEmergencyModal && (
-            <div className="bg-orange-500/10 border border-orange-500/20 rounded-2xl p-4 flex items-center justify-between shadow-lg shadow-orange-500/5">
-              <div className="flex items-center gap-4">
-                <div className="w-10 h-10 bg-orange-500/20 rounded-full flex items-center justify-center flex-shrink-0">
-                  <AlertTriangle className="text-orange-500 w-5 h-5" />
+            <div className="bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl px-3.5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-4 text-left">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-8 h-8 mt-0.5 rounded-lg bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-4 h-4" />
                 </div>
-                <div>
-                  <h3 className="text-orange-500 font-bold">Action Required: Emergency Contacts</h3>
-                  <p className="text-sm text-orange-600/80 dark:text-orange-400/80">You have no emergency contacts saved. This is required for the Panic Button feature.</p>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-amber-950 dark:text-amber-100 leading-snug">
+                    Add emergency contacts
+                  </h3>
+                  <p className="text-[13px] text-amber-900/80 dark:text-amber-200/80 leading-snug mt-0.5">
+                    Let your loved ones know when you need urgent help.
+                  </p>
                 </div>
               </div>
-              <Link to="/profile" className="px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white text-sm font-bold rounded-xl transition-colors whitespace-nowrap">
-                Add Now
+              <Link
+                to="/profile"
+                className="inline-flex items-center justify-center min-h-[44px] sm:min-h-[38px] w-full sm:w-auto px-3.5 py-2 bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                Add contact
               </Link>
             </div>
           )}
@@ -369,20 +394,25 @@ export const Landing: React.FC = () => {
           <>
               {/* Global Search Bar with AutoComplete Dropdown - NO GLOW */}
               <div className="search-container relative w-full">
-                <form onSubmit={handleSearchSubmit} className="relative flex items-center bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-2xl p-1.5 sm:p-2 shadow-sm">
-                  <div className="pl-3 sm:pl-4 text-[#1A3BAA] shrink-0">
+                <form onSubmit={handleSearchSubmit} className="relative flex items-center gap-1.5 sm:gap-2 bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-2xl p-1.5 sm:p-2 shadow-sm">
+                  <div className="hidden sm:block pl-3 text-[#1A3BAA] shrink-0" aria-hidden="true">
                     <Search className="w-5 h-5 sm:w-6 sm:h-6" />
                   </div>
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search hospitals, specialties, or tests (e.g. Blood test, Sugar test)..."
+                    placeholder={searchPlaceholder}
                     aria-label="Search hospitals, specialties, or tests"
-                    className="w-full bg-transparent border-none focus:ring-0 text-sm sm:text-base px-3 sm:px-4 py-2.5 sm:py-3 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none"
+                    className="flex-1 min-w-0 bg-transparent border-none focus:ring-0 text-[15px] sm:text-base pl-3 pr-1 sm:px-3 py-2.5 sm:py-3 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none"
                   />
-                  <button type="submit" className="bg-[#1A3BAA] hover:bg-[#142E86] text-white px-5 sm:px-8 py-2.5 sm:py-3 rounded-xl text-sm sm:text-base font-semibold transition-colors shrink-0">
-                    Search
+                  <button
+                    type="submit"
+                    aria-label="Search"
+                    className="w-11 h-11 min-w-[44px] min-h-[44px] sm:w-auto sm:h-auto sm:px-7 sm:py-3 bg-[#1A3BAA] hover:bg-[#142E86] active:bg-[#10256B] text-white rounded-xl text-sm sm:text-base font-semibold transition-colors shrink-0 inline-flex items-center justify-center"
+                  >
+                    <Search className="w-5 h-5 sm:hidden" aria-hidden="true" />
+                    <span className="hidden sm:inline">Search</span>
                   </button>
                 </form>
 
@@ -574,48 +604,8 @@ export const Landing: React.FC = () => {
           {/* --- MOBILE NATIVE SECTIONS --- */}
           {isNativeApp && (
             <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700 delay-300">
-              {/* Daily Health Tips */}
-              <div>
-                <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white mb-4 text-left">Daily health tips</h2>
-                <div className="flex overflow-x-auto gap-4 pb-4 snap-x hide-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
-                  <div className="w-64 p-4 bg-[#FFFBF0] dark:bg-amber-950/30 border border-[#FDE68A] dark:border-amber-800/50 rounded-2xl snap-center flex-shrink-0 flex flex-col justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="text-blue-400">💧</span>
-                      <h3 className="font-bold text-sm text-[#854D0E] dark:text-amber-500">Stay hydrated</h3>
-                    </div>
-                    <p className="text-sm text-[#D97706] dark:text-amber-600/90 leading-relaxed font-medium mt-2">
-                      Drinking at least 8 glasses of water daily improves energy levels and keeps your skin glowing.
-                    </p>
-                  </div>
-                  <div className="w-64 p-4 bg-[#F0FDF4] dark:bg-emerald-950/30 border border-[#BBF7D0] dark:border-emerald-800/50 rounded-2xl snap-center flex-shrink-0 flex flex-col justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="text-emerald-500">🚶</span>
-                      <h3 className="font-bold text-sm text-[#166534] dark:text-emerald-500">Keep moving</h3>
-                    </div>
-                    <p className="text-sm text-[#059669] dark:text-emerald-600/90 leading-relaxed font-medium mt-2">
-                      A brisk 30-minute walk every day can significantly boost your cardiovascular health.
-                    </p>
-                  </div>
-                  <div className="w-64 p-4 bg-[#FAF5FF] dark:bg-purple-950/30 border border-[#E9D5FF] dark:border-purple-800/50 rounded-2xl snap-center flex-shrink-0 flex flex-col justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="text-purple-500">💤</span>
-                      <h3 className="font-bold text-sm text-[#6B21A8] dark:text-purple-500">Quality sleep</h3>
-                    </div>
-                    <p className="text-sm text-[#9333EA] dark:text-purple-600/90 leading-relaxed font-medium mt-2">
-                      Aim for 7-9 hours of uninterrupted sleep to enhance immune function and cognitive performance.
-                    </p>
-                  </div>
-                  <div className="w-64 p-4 bg-[#F0F9FF] dark:bg-sky-950/30 border border-[#BAE6FD] dark:border-sky-800/50 rounded-2xl snap-center flex-shrink-0 flex flex-col justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sky-500">🥗</span>
-                      <h3 className="font-bold text-sm text-[#075985] dark:text-sky-500">Balanced diet</h3>
-                    </div>
-                    <p className="text-sm text-[#0369A1] dark:text-sky-600/90 leading-relaxed font-medium mt-2">
-                      Incorporate a variety of colorful vegetables and lean proteins to fuel your body throughout the day.
-                    </p>
-                  </div>
-                </div>
-              </div>
+              {/* Health essentials */}
+              <HealthEssentialsSection />
 
               {/* Health Summary / Dashboard */}
               <div>
